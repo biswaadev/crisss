@@ -331,6 +331,7 @@ class BotState:
         self.running_guilds: Dict[str, dict] = {}
         self._queue_lock = asyncio.Lock()
         self._api_key_lock = asyncio.Lock()
+        self._timer_tasks: Dict[str, asyncio.Task] = {}
 
     def log(self, msg: str, level: str = "info"):
         try:
@@ -974,36 +975,64 @@ async def process_guild_queue():
         _start_guild_launch(guild_id, count, region, bio_prefix, guest_prefix, timer_minutes, source, from_queue=True)
 
 
-async def check_group_timers():
-    """Background task: checks every 5s for expired group timers and free queue slots.
-    Stops only the expired group. Guild moves to Completed only when ALL its groups are done."""
-    while True:
+def cancel_group_timer_task(group_id: str):
+    t = bot_state._timer_tasks.pop(str(group_id), None)
+    if t and not t.done():
+        t.cancel()
+
+
+def schedule_group_timer(group_id: str):
+    """Schedule a one-shot exact sleep task to expire a running group timer with zero polling."""
+    gid = str(group_id)
+    cancel_group_timer_task(gid)
+    timer = bot_state.group_timers.get(gid)
+    if not timer or timer.get("status") != "running":
+        return
+    dur = int(timer.get("duration_minutes", 0) or 0) * 60
+    if dur <= 0:
+        return
+    started = float(timer.get("started_at", 0) or 0)
+    delay = max(0.0, (started + dur) - time.time())
+
+    async def _expire():
         try:
-            await asyncio.sleep(5)
-            now = time.time()
-            expired = []
-            for gid, timer in list(bot_state.group_timers.items()):
-                if timer.get("status") != "running":
-                    continue
-                started = timer.get("started_at", 0)
-                duration = timer.get("duration_minutes", 0) * 60
-                if duration > 0 and (now - started) >= duration:
-                    expired.append(gid)
-            for gid in expired:
-                result = await stop_group_workers(gid)
-                if result:
-                    _, clan_id = result
-                    bot_state.group_timers[gid]["status"] = "completed"
-                    bot_state.group_timers[gid]["stopped_at"] = now
-                    bot_state.log(f"[TIMER] Group {gid} timer expired — squad stopped", "success")
-                    if are_all_groups_completed(clan_id):
-                        bot_state.log(f"[TIMER] All groups in Clan {clan_id} completed — guild moved to Completed", "success")
-            if expired:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            cur = bot_state.group_timers.get(gid)
+            if not cur or cur.get("status") != "running":
+                return
+            result = await stop_group_workers(gid)
+            if result:
+                _, clan_id = result
+                cur["status"] = "completed"
+                cur["stopped_at"] = time.time()
                 save_group_timers(bot_state.group_timers)
-            if bot_state.guild_queue and not bot_state.creating and count_running_guilds() < bot_state.max_concurrent_guilds:
+                bot_state.log(f"[TIMER] Group {gid} timer expired — squad stopped", "success")
+                if are_all_groups_completed(clan_id):
+                    bot_state.log(f"[TIMER] All groups in Clan {clan_id} completed — guild moved to Completed", "success")
                 await process_guild_queue()
+        except asyncio.CancelledError:
+            pass
         except Exception as e:
-            bot_state.log(f"[TIMER] Checker error: {e}", "error")
+            bot_state.log(f"[TIMER] Expire error ({gid}): {e}", "error")
+        finally:
+            if bot_state._timer_tasks.get(gid) is asyncio.current_task():
+                bot_state._timer_tasks.pop(gid, None)
+
+    bot_state._timer_tasks[gid] = asyncio.create_task(_expire())
+
+
+def _attach_worker_queue_hook(task: asyncio.Task):
+    """Trigger queue promotion directly if a worker exits on its own."""
+    def _on_done(_t: asyncio.Task):
+        if _t.cancelled():
+            return
+        if bot_state.guild_queue and not bot_state.creating:
+            try:
+                asyncio.get_running_loop().create_task(process_guild_queue())
+            except Exception:
+                pass
+    task.add_done_callback(_on_done)
 def load_bio_settings() -> dict:
     try:
         if os.path.exists(BIO_PREFIX_FILE):
@@ -2839,6 +2868,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 "guest_prefix": guest_prefix or "HARDIK",
             }
             save_group_timers(bot_state.group_timers)
+            schedule_group_timer(str(gid))
             _prog(f"[TIMER] Group {gid} (Clan {clan_id}) timer set for {timer_minutes} minutes")
 
         # Pre-seed session cache with active tokens and real session keys (only when JWT exists)
@@ -2941,6 +2971,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 region_override=region, clan_override=clan_id,
                 group_id=gid
             ))
+            _attach_worker_queue_hook(task)
             bot_state.account_workers[uid_s] = task
             _prog(f"   [OK] Bot worker {i+1}/{len(accounts)} active (UID: {a['uid']})")
 
@@ -3569,6 +3600,7 @@ async def api_team_delete(request):
                     d = json.load(f)
                 del_gid = str(d.get("group_id") or "")
                 if del_gid:
+                    cancel_group_timer_task(del_gid)
                     _team_states.pop(del_gid, None)
                     bot_state.group_timers.pop(del_gid, None)
                     try:
@@ -3612,9 +3644,12 @@ def _restart_team_accounts(t: dict) -> int:
             bot_state.group_timers[gid]["status"] = "running"
             bot_state.group_timers[gid]["started_at"] = time.time()
             bot_state.group_timers[gid].pop("stopped_at", None)
+            schedule_group_timer(gid)
         else:
             bot_state.group_timers.pop(gid, None)
         save_group_timers(bot_state.group_timers)
+    elif gid in bot_state.group_timers and bot_state.group_timers[gid].get("status") == "running":
+        schedule_group_timer(gid)
     affected = 0
     for a in t.get("accounts", []):
         u = str(a.get("uid") or "")
@@ -3638,6 +3673,7 @@ def _restart_team_accounts(t: dict) -> int:
             task = asyncio.create_task(br_engine.account_loop_guest(
                 u, pwd, region_override=reg, clan_override=clan, group_id=gid
             ))
+            _attach_worker_queue_hook(task)
             bot_state.account_workers[u] = task
             bot_state.update_status(resolved, "CONNECTING", 0)
             affected += 1
@@ -4451,8 +4487,17 @@ def _parse_launch_payload(body: dict) -> Tuple[Optional[dict], Optional[aiohttp.
     count = max(1, min(4, int(body.get("count", 4) or 4)))
     region = str(body.get("region", "BD") or "BD").upper()
     defaults = load_bio_settings()
-    bio_prefix = str(body.get("bio_prefix") or "").strip() or defaults["prefix"]
-    guest_prefix = str(body.get("guest_prefix") or "").strip() or defaults["guest_prefix"]
+    raw_bio = body.get("bio_prefix")
+    if raw_bio is None or str(raw_bio).strip() == "":
+        raw_bio = body.get("bio")
+    bio_prefix = str(raw_bio or "").strip()[:100] or defaults["prefix"]
+
+    raw_guest = body.get("guest_prefix")
+    for alias in ("guest_username", "guest_name", "username_prefix"):
+        if raw_guest is None or str(raw_guest).strip() == "":
+            raw_guest = body.get(alias)
+    guest_prefix = str(raw_guest or "").strip()[:50] or defaults["guest_prefix"]
+
     raw_tm = body.get("timer_minutes")
     if raw_tm is not None and str(raw_tm).strip() != "":
         timer_minutes = max(0, int(raw_tm))
@@ -4688,8 +4733,8 @@ async def api_keys_delete(request):
 
 # ==================== VERSIONED API & DOCUMENTATION ====================
 API_V1_ROUTES = [
-    ("POST", "/launch", api_v1_launch, "Launch a guild; guild_id or clan_id is required"),
-    ("GET", "/info", api_v1_info, "Read teams and runtime info"),
+    ("POST", "/launch", api_v1_launch, "Launch a guild (or queue if slots full); guild_id required, optional bio_prefix, guest_prefix/guest_username, timer_minutes"),
+    ("GET", "/info", api_v1_info, "Read teams, API key usage, and runtime info"),
 ]
 
 
@@ -4708,23 +4753,42 @@ async def api_v1_docs(request):
                 "guild_id": "3057503429",
                 "count": 4,
                 "region": "IND",
+                "bio_prefix": "MY CUSTOM BIO",
+                "guest_prefix": "MYBOT",
+                "timer_minutes": 30,
             }
+            item["notes"] = (
+                "Optional fields bio_prefix (or bio), guest_prefix (or guest_username), "
+                "and timer_minutes override the saved defaults for this launch. "
+                "If omitted, the panel's saved Bio & Timer defaults are applied automatically."
+            )
             item["response"] = {
                 "ok": True,
+                "status": "launching",
                 "message": "Launching 4 bots for guild 3057503429",
                 "guild_id": "3057503429",
                 "count": 4,
                 "region": "IND",
+                "bio_prefix": "MY CUSTOM BIO",
+                "guest_prefix": "MYBOT",
+                "timer_minutes": 30,
+                "queued": False,
+                "api_key_name": "Client 1",
+                "launches_used": 1,
+                "launch_limit": 10,
+                "launches_remaining": 9,
             }
         elif path == "/info":
             item["response"] = {
                 "ok": True,
-                "guilds": [],
-                "teams": [],
-                "today": {
-                    "launched": 0,
-                    "completed": 0,
+                "api_key": {
+                    "name": "Client 1",
+                    "launch_limit": 10,
+                    "launches_used": 1,
+                    "launches_remaining": 9,
                 },
+                "stats": {},
+                "teams": [],
             }
         route_docs.append(item)
     return aiohttp.web.json_response({
@@ -4909,6 +4973,7 @@ async def api_guild_stop(request):
     stopped_groups = []
     now = time.time()
     for gid in target_gids:
+        cancel_group_timer_task(gid)
         result = await stop_group_workers(gid)
         if result:
             _, res_clan_id = result
@@ -5040,8 +5105,9 @@ async def main():
     site = aiohttp.web.TCPSite(runner, WEB_HOST, WEB_PORT)
     await site.start()
 
-    # Start group timer background checker
-    asyncio.create_task(check_group_timers())
+    # Schedule exact one-shot timers for any persisted running timers (zero polling)
+    for gid in list(bot_state.group_timers.keys()):
+        schedule_group_timer(gid)
 
     print_success(f"SG BR Rank Glory Web Server Online -> http://localhost:{WEB_PORT}")
     print_info(f"User Portal      : http://localhost:{WEB_PORT}/")
@@ -5057,6 +5123,7 @@ async def main():
             gid = team.get("group_id", "default")
             reg = team.get("region", "BD")
             clan = team.get("clan_id", "")
+            is_completed_group = (bot_state.group_timers.get(str(gid), {}).get("status") == "completed")
             for a in team.get("accounts", []):
                 uid = str(a.get("uid"))
                 pwd = str(a.get("password"))
@@ -5120,11 +5187,17 @@ async def main():
                         group_id=gid,
                         clan_id=str(clan),
                     )
-                    bot_state.update_status(str(cached_entry["account_id"]), "CONNECTING", 0)
+                    if is_completed_group:
+                        bot_state.update_status(str(cached_entry["account_id"]), "OFFLINE", 0)
+                    else:
+                        bot_state.update_status(str(cached_entry["account_id"]), "CONNECTING", 0)
+                        task = asyncio.create_task(br_engine.account_loop_guest(uid, pwd, region_override=reg, clan_override=clan, group_id=gid))
+                        _attach_worker_queue_hook(task)
+                        bot_state.account_workers[uid] = task
+                        print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan}")
 
-                    task = asyncio.create_task(br_engine.account_loop_guest(uid, pwd, region_override=reg, clan_override=clan, group_id=gid))
-                    bot_state.account_workers[uid] = task
-                    print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan}")
+    if bot_state.guild_queue:
+        await process_guild_queue()
 
     while True:
         await asyncio.sleep(3600)

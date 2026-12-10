@@ -38,8 +38,10 @@ function render(routes){
   lastRoutes=routes||[];
   const key=(document.getElementById("apiKeyInput").value||"").trim()||"YOUR_API_KEY";
   document.getElementById("routes").innerHTML=lastRoutes.map(r=>{
-    const body=r.method==="POST"?" -H 'Content-Type: application/json' -d '{\"guild_id\":\"1234567890\",\"count\":4,\"region\":\"IND\"}'":"";
-    return `<article class="route"><div class="method ${r.method.toLowerCase()}">${esc(r.method)}</div><div><div class="path">${esc(r.path)}</div><div class="summary">${esc(r.summary)}</div><code class="curl">curl -H 'X-API-Key: ${esc(key)}'${body} http://${esc(location.host||"YOUR_HOST:25573")}${esc(r.path)}</code></div></article>`;
+    const body=r.request?` -H 'Content-Type: application/json' -d '${JSON.stringify(r.request)}'`:"";
+    const notes=r.notes?`<div class="summary" style="color:var(--cyan)">${esc(r.notes)}</div>`:"";
+    const reqBlock=r.request?`<code class="curl">${esc(JSON.stringify(r.request,null,2))}</code>`:"";
+    return `<article class="route"><div class="method ${r.method.toLowerCase()}">${esc(r.method)}</div><div><div class="path">${esc(r.path)}</div><div class="summary">${esc(r.summary)}</div>${notes}${reqBlock}<code class="curl">curl -H 'X-API-Key: ${esc(key)}'${body} http://${esc(location.host||"YOUR_HOST:25573")}${esc(r.path)}</code></div></article>`;
   }).join("")||'<div class="empty">No routes found.</div>';
 }
 fetch("/api/v1/docs").then(r=>r.json()).then(d=>render(d.routes)).catch(()=>{document.getElementById("routes").innerHTML='<div class="empty">Unable to load route list.</div>'});

@@ -940,7 +940,8 @@ async function loadApiDocs(){
             const request = route.request ? JSON.stringify(route.request, null, 2) : "No request body";
             const response = JSON.stringify(route.response || {}, null, 2);
             const body = route.request ? ` -H 'Content-Type: application/json' -d '${JSON.stringify(route.request)}'` : "";
-            return `<article class="docs-route"><div class="docs-method ${String(route.method).toLowerCase()}">${esc(route.method)}</div><div><div class="docs-path">${esc(route.path)}</div><div class="docs-summary">${esc(route.summary || "")}</div><span class="docs-label">Request</span><code class="docs-json">${esc(request)}</code><span class="docs-label">Response</span><code class="docs-json">${esc(response)}</code><span class="docs-label">cURL</span><code class="docs-curl">curl -H 'X-API-Key: YOUR_API_KEY'${body} http://${esc(host)}${esc(route.path)}</code></div></article>`;
+            const notesHtml = route.notes ? `<div class="docs-summary" style="color:var(--ice);margin-top:6px">${esc(route.notes)}</div>` : "";
+            return `<article class="docs-route"><div class="docs-method ${String(route.method).toLowerCase()}">${esc(route.method)}</div><div><div class="docs-path">${esc(route.path)}</div><div class="docs-summary">${esc(route.summary || "")}</div>${notesHtml}<span class="docs-label">Request</span><code class="docs-json">${esc(request)}</code><span class="docs-label">Response</span><code class="docs-json">${esc(response)}</code><span class="docs-label">cURL</span><code class="docs-curl">curl -H 'X-API-Key: YOUR_API_KEY'${body} http://${esc(host)}${esc(route.path)}</code></div></article>`;
         }).join("") || `<div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No API routes found</div></div>`;
         box.dataset.loaded = "true";
     }catch(e){
@@ -1461,7 +1462,11 @@ function renderGuildDirectory(teams, accs, logs, statsData, timers, queue){
         return false;
     }
     const all = [...grouped.entries()].map(([cid, rows]) => {
-        const runningByMatches = rows.some(_guildIsRunning);
+        const allTimersCompleted = rows.length > 0 && rows.every(t => {
+            const gid = String(t.group_id || t.clan_id || t.guild_id || "");
+            return timers[gid] && timers[gid].status === "completed";
+        });
+        const runningByMatches = !allTimersCompleted && rows.some(_guildIsRunning);
         const runningByTimer = hasActiveTimer(cid, rows);
         return {cid, rows, running: runningByMatches || runningByTimer};
     });
