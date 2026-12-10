@@ -223,10 +223,10 @@ def print_info(text: str):
     print_colored(f"[SG INFO] {text}", Colors.CYAN)
 
 
-# ==================== GUILD TIMER STORAGE (early definition for BotState) ====================
-def load_guild_timers() -> dict:
+# ==================== GROUP TIMER STORAGE (early definition for BotState) ====================
+def load_group_timers() -> dict:
     try:
-        timer_file = os.path.join(CURRENT_DIR, "guild_timers.json")
+        timer_file = os.path.join(CURRENT_DIR, "group_timers.json")
         if os.path.exists(timer_file):
             with open(timer_file, "r", encoding="utf-8") as f:
                 d = json.load(f)
@@ -234,6 +234,16 @@ def load_guild_timers() -> dict:
     except Exception:
         pass
     return {}
+
+
+def save_group_timers(timers: dict):
+    try:
+        tmp = os.path.join(CURRENT_DIR, "group_timers.json") + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(timers, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, os.path.join(CURRENT_DIR, "group_timers.json"))
+    except Exception:
+        pass
 
 
 # ==================== BOT STATE ====================
@@ -270,8 +280,7 @@ class BotState:
         self.start_time = time.time()
         self.paused: set = set()
         self.on_match_complete_cb = None
-        self.guild_timers: Dict[str, dict] = load_guild_timers()
-        self.guild_timer_file = os.path.join(CURRENT_DIR, "guild_timers.json")
+        self.group_timers: Dict[str, dict] = load_group_timers()
 
     def log(self, msg: str, level: str = "info"):
         try:
@@ -684,23 +693,23 @@ def save_team_file(clan_id: str, region: str, accounts: list, group_id: Optional
     return gid
 
 
-# ==================== GUILD STOP & TIMER ====================
-async def stop_guild_workers(clan_id: str):
-    """Cancel all bot workers for a guild, delete team file, mark status offline."""
-    clan_id = str(clan_id)
+# ==================== GROUP STOP & TIMER ====================
+async def stop_group_workers(group_id: str):
+    """Cancel bot workers for a specific group (squad), mark its timer completed."""
+    group_id = str(group_id)
     teams = load_all_team_files()
     target = None
     for t in teams:
-        if str(t.get("clan_id") or "") == clan_id or str(t.get("group_id") or "") == clan_id:
+        if str(t.get("group_id") or "") == group_id:
             target = t
             break
     if not target:
         return False
 
-    gid = str(target.get("group_id") or clan_id)
     accs = target.get("accounts", [])
+    clan_id = str(target.get("clan_id") or "")
 
-    # Cancel all workers for this guild's accounts
+    # Cancel all workers for this group's accounts
     stopped = 0
     for a in accs:
         uid = str(a.get("uid") or a.get("account_id") or "")
@@ -709,43 +718,54 @@ async def stop_guild_workers(clan_id: str):
             if not task.done():
                 task.cancel()
             stopped += 1
-        # Also mark account offline
         bot_state.update_status(uid, "OFFLINE")
 
-    # Delete team file
-    try:
-        team_path = os.path.join(TEAMS_DIR, f"group_{gid}.json")
-        if os.path.exists(team_path):
-            os.remove(team_path)
-        _invalidate_teams_memo()
-    except Exception:
-        pass
+    bot_state.log(f"[TIMER] Group {group_id} (Clan {clan_id}) stopped: {stopped} workers cancelled", "success")
+    return True, clan_id
 
-    bot_state.log(f"[TIMER] Guild {clan_id} stopped: {stopped} workers cancelled, team deleted", "success")
+
+def are_all_groups_completed(clan_id: str) -> bool:
+    """Check if all groups (squads) under a clan have completed/stopped timers."""
+    clan_id = str(clan_id)
+    teams = load_all_team_files()
+    clan_groups = [t for t in teams if str(t.get("clan_id") or "") == clan_id]
+    if not clan_groups:
+        return False
+    for t in clan_groups:
+        gid = str(t.get("group_id") or "")
+        timer = bot_state.group_timers.get(gid, {})
+        if timer.get("status") == "running":
+            return False
     return True
 
 
-async def check_guild_timers():
-    """Background task: checks every 30s for expired guild timers and stops them."""
+async def check_group_timers():
+    """Background task: checks every 30s for expired group timers.
+    Stops only the expired group. Guild moves to Completed only when ALL its groups are done."""
     while True:
         try:
             await asyncio.sleep(30)
             now = time.time()
             expired = []
-            for cid, timer in list(bot_state.guild_timers.items()):
+            for gid, timer in list(bot_state.group_timers.items()):
                 if timer.get("status") != "running":
                     continue
                 started = timer.get("started_at", 0)
                 duration = timer.get("duration_minutes", 0) * 60
                 if duration > 0 and (now - started) >= duration:
-                    expired.append(cid)
-            for cid in expired:
-                await stop_guild_workers(cid)
-                bot_state.guild_timers[cid]["status"] = "completed"
-                bot_state.guild_timers[cid]["stopped_at"] = now
-                bot_state.log(f"[TIMER] Guild {cid} timer expired — moved to completed", "success")
+                    expired.append(gid)
+            for gid in expired:
+                result = await stop_group_workers(gid)
+                if result:
+                    _, clan_id = result
+                    bot_state.group_timers[gid]["status"] = "completed"
+                    bot_state.group_timers[gid]["stopped_at"] = now
+                    bot_state.log(f"[TIMER] Group {gid} timer expired — squad stopped", "success")
+                    # Check if all groups in this clan are now completed
+                    if are_all_groups_completed(clan_id):
+                        bot_state.log(f"[TIMER] All groups in Clan {clan_id} completed — guild moved to Completed", "success")
             if expired:
-                save_guild_timers(bot_state.guild_timers)
+                save_group_timers(bot_state.group_timers)
         except Exception as e:
             bot_state.log(f"[TIMER] Checker error: {e}", "error")
 def load_bio_prefix() -> str:
@@ -769,15 +789,6 @@ def save_bio_prefix(prefix: str):
         pass
 
 
-
-def save_guild_timers(timers: dict):
-    try:
-        tmp = os.path.join(CURRENT_DIR, "guild_timers.json") + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(timers, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, os.path.join(CURRENT_DIR, "guild_timers.json"))
-    except Exception:
-        pass
 
 
 def load_all_team_files() -> list:
@@ -2559,11 +2570,11 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         gid = save_team_file(clan_id, region, team_accounts)
         _prog(f"[TEAM SAVED] Created Group {gid} ({len(accounts)} bots)")
 
-        # Store guild timer if requested
+        # Store group timer if requested
         if timer_minutes and int(timer_minutes) > 0:
-            bot_state.guild_timers[str(clan_id)] = {
+            bot_state.group_timers[str(gid)] = {
+                "group_id": str(gid),
                 "clan_id": str(clan_id),
-                "group_id": gid,
                 "region": region,
                 "count": count,
                 "started_at": time.time(),
@@ -2572,8 +2583,8 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 "bio_prefix": bio_prefix or "",
                 "guest_prefix": guest_prefix or "HARDIK",
             }
-            save_guild_timers(bot_state.guild_timers)
-            _prog(f"[TIMER] Guild {clan_id} timer set for {timer_minutes} minutes")
+            save_group_timers(bot_state.group_timers)
+            _prog(f"[TIMER] Group {gid} (Clan {clan_id}) timer set for {timer_minutes} minutes")
 
         # Pre-seed session cache with active tokens and real session keys (only when JWT exists)
         for a in accounts:
@@ -4317,28 +4328,30 @@ async def api_bio_prefix_set(request):
 
 
 async def api_guild_timers(request):
-    """Get all guild timers (running + completed)."""
+    """Get all group timers (running + completed)."""
     return aiohttp.web.json_response({
         "ok": True,
-        "timers": bot_state.guild_timers,
+        "timers": bot_state.group_timers,
     })
 
 
 async def api_guild_stop(request):
-    """Manually stop a guild by clan_id."""
+    """Manually stop a group (squad) by group_id."""
     try:
         body = await request.json()
     except Exception:
         return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
-    clan_id = str(body.get("clan_id") or "").strip()
-    if not clan_id:
-        return aiohttp.web.json_response({"ok": False, "error": "clan_id required"}, status=400)
-    ok = await stop_guild_workers(clan_id)
-    if clan_id in bot_state.guild_timers:
-        bot_state.guild_timers[clan_id]["status"] = "completed"
-        bot_state.guild_timers[clan_id]["stopped_at"] = time.time()
-        save_guild_timers(bot_state.guild_timers)
-    return aiohttp.web.json_response({"ok": ok, "clan_id": clan_id})
+    group_id = str(body.get("group_id") or "").strip()
+    if not group_id:
+        return aiohttp.web.json_response({"ok": False, "error": "group_id required"}, status=400)
+    result = await stop_group_workers(group_id)
+    if result:
+        _, clan_id = result
+        bot_state.group_timers[group_id]["status"] = "completed"
+        bot_state.group_timers[group_id]["stopped_at"] = time.time()
+        save_group_timers(bot_state.group_timers)
+        return aiohttp.web.json_response({"ok": True, "group_id": group_id, "clan_id": clan_id})
+    return aiohttp.web.json_response({"ok": False, "error": "Group not found", "group_id": group_id})
 
 
 @aiohttp.web.middleware
@@ -4429,8 +4442,8 @@ async def main():
     site = aiohttp.web.TCPSite(runner, WEB_HOST, WEB_PORT)
     await site.start()
 
-    # Start guild timer background checker
-    asyncio.create_task(check_guild_timers())
+    # Start group timer background checker
+    asyncio.create_task(check_group_timers())
 
     print_success(f"SG BR Rank Glory Web Server Online -> http://localhost:{WEB_PORT}")
     print_info(f"User Portal      : http://localhost:{WEB_PORT}/")

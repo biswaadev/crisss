@@ -915,7 +915,7 @@ function renderGuildTimers(timers){
             </div>
             <div style="text-align:right">
                 <div class="${cls}">${remainingTxt}</div>
-                ${running ? `<button type="button" class="launch-btn" style="width:auto;padding:6px 12px;font-size:11px;margin-top:6px" onclick="stopGuild('${escAttr(t.clan_id)}')"><i class="fa-solid fa-stop"></i> Stop Now</button>` : `<span style="color:var(--mut);font-size:11px">Stopped</span>`}
+                ${running ? `<button type="button" class="launch-btn" style="width:auto;padding:6px 12px;font-size:11px;margin-top:6px" onclick="stopGroup('${escAttr(t.group_id)}')"><i class="fa-solid fa-stop"></i> Stop Squad</button>` : `<span style="color:var(--mut);font-size:11px">Stopped</span>`}
             </div>
         </div>`;
     }).join("");
@@ -929,23 +929,26 @@ async function loadGuildTimers(){
     try{
         const r = await fetch("/api/guild/timers");
         const d = await r.json();
-        if(d.ok) renderGuildTimers(d.timers || {});
+        if(d.ok){
+            _guildSnapshot.timers = d.timers || {};
+            renderGuildTimers(d.timers || {});
+        }
     }catch(e){}
 }
 
-async function stopGuild(clanId){
+async function stopGroup(groupId){
     const btn = event ? event.target : null;
     if(btn){ btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>'; }
     try{
         const r = await fetch("/api/guild/stop", {
             method:"POST", headers:{"Content-Type":"application/json"},
-            body: JSON.stringify({clan_id: clanId})
+            body: JSON.stringify({group_id: groupId})
         });
         const d = await r.json();
         if(d.ok){
-            toast(`Guild ${clanId} stopped`, "success");
+            toast(`Group ${groupId} stopped`, "success");
             loadGuildTimers();
-            renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats);
+            renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats, _guildSnapshot.timers);
         }else{
             toast(d.error || "Stop failed", "error");
         }
@@ -1071,13 +1074,13 @@ function setGuildMode(mode, btn){
     if(detail){ detail.hidden = true; detail.innerHTML = ""; }
     const page = document.getElementById("page-guilds");
     if(page) page.classList.remove("guild-detail-only");
-    renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats);
+    renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats, _guildSnapshot.timers);
 }
 
-function renderGuildDirectory(teams, accs, logs, statsData){
+function renderGuildDirectory(teams, accs, logs, statsData, timers){
     const list = document.getElementById("guild-directory");
     if(!list) return;
-    _guildSnapshot = {teams: teams || [], accs: accs || [], logs: logs || [], stats: statsData || {}};
+    _guildSnapshot = {teams: teams || [], accs: accs || [], logs: logs || [], stats: statsData || {}, timers: timers || {}};
     const grouped = new Map();
     (teams || []).forEach(t => {
         const cid = String(t.clan_id || t.guild_id || t.group_id || "");
@@ -1085,7 +1088,27 @@ function renderGuildDirectory(teams, accs, logs, statsData){
         if(!grouped.has(cid)) grouped.set(cid, []);
         grouped.get(cid).push(t);
     });
-    const all = [...grouped.entries()].map(([cid, rows]) => ({cid, rows, running: rows.some(_guildIsRunning)}));
+    const now = Math.floor(Date.now() / 1000);
+    function hasActiveTimer(cid, rows){
+        // Guild is running if any group (squad) under this clan has an active running timer
+        for(const t of rows){
+            const gid = String(t.group_id || t.clan_id || t.guild_id || "");
+            const timer = timers[gid];
+            if(timer && timer.status === "running" && timer.duration_minutes > 0){
+                const started = timer.started_at || 0;
+                const elapsed = now - started;
+                if(elapsed < timer.duration_minutes * 60){
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    const all = [...grouped.entries()].map(([cid, rows]) => {
+        const runningByMatches = rows.some(_guildIsRunning);
+        const runningByTimer = hasActiveTimer(cid, rows);
+        return {cid, rows, running: runningByMatches || runningByTimer};
+    });
     const running = all.filter(g => g.running);
     const completed = all.filter(g => !g.running);
     const selected = _guildMode === "completed" ? completed : running;
@@ -1106,8 +1129,21 @@ function renderGuildDirectory(teams, accs, logs, statsData){
             const region = String(info.region || first.region || "BD").toUpperCase();
             const active = g.rows.reduce((n, t) => n + Number(t.active_matches || 0), 0);
             const bots = g.rows.reduce((n, t) => n + Number(t.count || (t.bots_live || []).length || 0), 0);
+            // Compute min remaining timer across all groups in this guild
+            let minRemaining = null;
+            for(const t of g.rows){
+                const gid = String(t.group_id || t.clan_id || t.guild_id || "");
+                const timer = timers[gid];
+                if(timer && timer.status === "running" && timer.duration_minutes > 0){
+                    const started = timer.started_at || 0;
+                    const elapsed = now - started;
+                    const remaining = Math.max(0, Math.floor((timer.duration_minutes * 60 - elapsed) / 60));
+                    if(minRemaining === null || remaining < minRemaining) minRemaining = remaining;
+                }
+            }
+            const timerTxt = minRemaining !== null ? `⏳ ${minRemaining}m left` : "";
             return `<button type="button" class="guild-directory-card" onclick="selectGuild('${escAttr(g.cid)}')">
-                <div><div class="g-name">${esc(name)}</div><div class="g-meta">ID ${esc(g.cid)} · ${esc(region)} · ${g.rows.length} squad${g.rows.length === 1 ? "" : "s"} · ${bots} bots</div></div>
+                <div><div class="g-name">${esc(name)}</div><div class="g-meta">ID ${esc(g.cid)} · ${esc(region)} · ${g.rows.length} squad${g.rows.length === 1 ? "" : "s"} · ${bots} bots${timerTxt ? " · " + timerTxt : ""}</div></div>
                 <div class="g-right"><span class="guild-status ${g.running ? "" : "done"}"><i></i>${g.running ? (active ? active + " live matches" : "Running") : "Completed"}</span><div class="g-meta">View details <i class="fa-solid fa-arrow-right"></i></div></div>
             </button>`;
         }).join("");
@@ -1202,9 +1238,10 @@ async function loadBots(){
     if(_loadingBots) return;
     _loadingBots = true;
     try{
-        const [sr, tr] = await Promise.all([fetch("/api/stats"), fetch("/api/teams")]);
+        const [sr, tr, tm] = await Promise.all([fetch("/api/stats"), fetch("/api/teams"), fetch("/api/guild/timers")]);
         const d = await sr.json();
         const td = await tr.json();
+        const timers = (tm.ok && tm.timers) ? tm.timers : {};
         const accs = d.accounts || [];
         const logs = d.logs || [];
         _lastStatsData = d;
@@ -1258,7 +1295,7 @@ async function loadBots(){
         const listEl = document.getElementById("guild-directory");
         const savedScroll = listEl ? listEl.scrollTop : 0;
         const savedWindowScroll = window.scrollY;
-        renderGuildDirectory(myTeams, accs, logs, d);
+        renderGuildDirectory(myTeams, accs, logs, d, timers);
         if(listEl) listEl.scrollTop = savedScroll;
         window.scrollTo(0, savedWindowScroll);
         // Re-render guild detail view if open (realtime update) — preserve detail scroll too
