@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JXE Glory · API Docs</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css">
+<style>
+:root{color-scheme:dark;--bg:#110e1b;--card:#1a1628;--card2:#221d34;--line:rgba(214,205,255,.15);--text:#f3f0fb;--muted:#a7a0bc;--orange:#ff8a3d;--cyan:#6fe3ff;--green:#7ef0b1;--red:#ff6b7f}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(60rem 30rem at 90% -10%,#4b2a2366,transparent 60%),var(--bg);color:var(--text);font:14px/1.5 Inter,system-ui,sans-serif}
+.wrap{width:min(1100px,100%);margin:auto;padding:24px 18px 60px}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}.brand{display:flex;gap:12px;align-items:center}.brand i{display:grid;place-items:center;width:42px;height:42px;border-radius:13px;background:linear-gradient(135deg,var(--orange),#ff6070);color:#1b0d05;font-size:18px}.brand h1{font-size:22px;margin:0}.brand p{color:var(--muted);margin:3px 0 0;font-size:12px}.back{color:var(--text);text-decoration:none;padding:9px 13px;border:1px solid var(--line);border-radius:10px;background:var(--card)}.back:hover{border-color:var(--orange)}
+.hero,.auth,.route{background:rgba(26,22,40,.9);border:1px solid var(--line);border-radius:18px;padding:18px;margin-bottom:14px}.hero h2{margin:0 0 7px;font-size:18px}.hero p{margin:0;color:var(--muted)}.auth{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end}.field{display:grid;gap:6px}.field label{font-size:12px;color:var(--muted)}input{height:42px;width:100%;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text)}input:focus{outline:2px solid var(--cyan);outline-offset:1px}.btn{height:42px;padding:0 15px;border:0;border-radius:10px;background:var(--orange);color:#1b0d05;font-weight:800;cursor:pointer}
+.route{display:grid;grid-template-columns:92px minmax(0,1fr);gap:13px;align-items:start}.method{font:800 11px ui-monospace,monospace;padding:6px 8px;border-radius:8px;text-align:center;background:rgba(126,240,177,.12);color:var(--green);border:1px solid rgba(126,240,177,.25)}.method.post{background:rgba(255,138,61,.12);color:var(--orange);border-color:rgba(255,138,61,.25)}.path{font:700 14px ui-monospace,monospace;overflow-wrap:anywhere}.summary{color:var(--muted);font-size:12px;margin-top:4px}.curl{display:block;margin-top:10px;padding:10px;border-radius:9px;background:#0d0b14;color:#c9c2df;font:11px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}.empty{color:var(--muted);padding:20px;text-align:center}
+@media(max-width:600px){.top{align-items:flex-start;flex-direction:column}.auth{grid-template-columns:1fr}.route{grid-template-columns:70px 1fr}.brand h1{font-size:19px}}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <div class="brand"><i class="fa-solid fa-code"></i><div><h1>JXE Glory API</h1><p>Versioned control API · JSON responses · API-key protected</p></div></div>
+    <a class="back" href="/dashboard"><i class="fa-solid fa-arrow-left"></i> Dashboard</a>
+  </header>
+  <section class="hero">
+    <h2>Launch + info API</h2>
+    <p>Only two public API actions are enabled—no login, account, admin, API key, or credit system. Launch requires a numeric <code>guild_id</code> (or <code>clan_id</code>).</p>
+  </section>
+  <section class="auth">
+    <div class="field"><label>Public API</label><input value="No authentication required" disabled></div>
+    <button class="btn" id="save"><i class="fa-solid fa-rotate"></i> Refresh examples</button>
+  </section>
+  <div id="routes"><div class="empty">Loading API routes…</div></div>
+</main>
+<script>
+document.getElementById("save").onclick=()=>render(lastRoutes);
+let lastRoutes=[];
+function esc(v){return String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#039;"}[c]))}
+function render(routes){
+  lastRoutes=routes||[];
+  document.getElementById("routes").innerHTML=lastRoutes.map(r=>{
+    const body=r.method==="POST"?" -H 'Content-Type: application/json' -d '{\"guild_id\":\"1234567890\",\"count\":4,\"region\":\"IND\"}'":"";
+    return `<article class="route"><div class="method ${r.method.toLowerCase()}">${esc(r.method)}</div><div><div class="path">${esc(r.path)}</div><div class="summary">${esc(r.summary)}</div><code class="curl">curl${body} http://YOUR_HOST:25573${esc(r.path)}</code></div></article>`;
+  }).join("")||'<div class="empty">No routes found.</div>';
+}
+fetch("/api/v1/docs").then(r=>r.json()).then(d=>render(d.routes)).catch(()=>{document.getElementById("routes").innerHTML='<div class="empty">Unable to load route list.</div>'});
+</script>
+</body>
+</html>

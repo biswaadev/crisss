@@ -1,0 +1,11 @@
+*.json
+*.json.tmp
+*.bak
+*.pyc
+__pycache__/
+.api_key_once
+.env
+.env.*
+.venv/
+venv/
+teams/
