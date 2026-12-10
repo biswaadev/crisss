@@ -89,6 +89,8 @@ NOTICES_FILE = os.path.join(CURRENT_DIR, "notices.json")
 API_KEYS_FILE = os.path.join(CURRENT_DIR, "api_keys.json")
 TEAMS_DIR = os.path.join(CURRENT_DIR, "teams")
 BIO_PREFIX_FILE = os.path.join(CURRENT_DIR, "bio_prefix.json")
+GUILD_QUEUE_FILE = os.path.join(CURRENT_DIR, "guild_queue.json")
+GUILD_CONCURRENT_FILE = os.path.join(CURRENT_DIR, "guild_concurrent.json")
 TEMPLATES_DIR = os.path.join(CURRENT_DIR, "templates")
 ASSETS_DIR = os.path.join(CURRENT_DIR, "assets")
 
@@ -246,6 +248,49 @@ def save_group_timers(timers: dict):
         pass
 
 
+def load_guild_queue() -> list:
+    try:
+        if os.path.exists(GUILD_QUEUE_FILE):
+            with open(GUILD_QUEUE_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, list) else []
+    except Exception:
+        pass
+    return []
+
+
+def save_guild_queue(queue: list):
+    try:
+        tmp = GUILD_QUEUE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(queue[-200:], f, ensure_ascii=False, indent=2)
+        os.replace(tmp, GUILD_QUEUE_FILE)
+    except Exception:
+        pass
+
+
+def load_max_concurrent_guilds() -> int:
+    try:
+        if os.path.exists(GUILD_CONCURRENT_FILE):
+            with open(GUILD_CONCURRENT_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            val = int(d.get("max_concurrent_guilds", 3) or 3)
+            return max(1, val)
+    except Exception:
+        pass
+    return 3
+
+
+def save_max_concurrent_guilds(val: int):
+    try:
+        tmp = GUILD_CONCURRENT_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"max_concurrent_guilds": max(1, int(val))}, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, GUILD_CONCURRENT_FILE)
+    except Exception:
+        pass
+
+
 # ==================== BOT STATE ====================
 class BotState:
     def __init__(self):
@@ -281,6 +326,11 @@ class BotState:
         self.paused: set = set()
         self.on_match_complete_cb = None
         self.group_timers: Dict[str, dict] = load_group_timers()
+        self.max_concurrent_guilds: int = load_max_concurrent_guilds()
+        self.guild_queue: List[dict] = load_guild_queue()
+        self.running_guilds: Dict[str, dict] = {}
+        self._queue_lock = asyncio.Lock()
+        self._api_key_lock = asyncio.Lock()
 
     def log(self, msg: str, level: str = "info"):
         try:
@@ -615,27 +665,59 @@ def _load_api_keys() -> dict:
         return {}
 
 
-def _api_user_from_request(request):
+def _save_api_keys(keys: dict):
+    try:
+        tmp = API_KEYS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(keys, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, API_KEYS_FILE)
+    except Exception:
+        pass
+
+
+def _extract_raw_api_key(request, body: Optional[dict] = None) -> str:
     raw_key = request.headers.get("X-API-Key", "").strip()
     if not raw_key:
         auth = request.headers.get("Authorization", "")
         if auth.lower().startswith("bearer "):
             raw_key = auth[7:].strip()
     if not raw_key:
-        return None
+        raw_key = str(request.rel_url.query.get("api_key", "") or "").strip()
+    if not raw_key and isinstance(body, dict):
+        raw_key = str(body.get("api_key", "") or "").strip()
+    return raw_key
 
+
+def _find_api_key_record(raw_key: str) -> Optional[Tuple[str, dict]]:
+    if not raw_key:
+        return None
     key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
-    for record in _load_api_keys().values():
+    for kid, record in _load_api_keys().items():
         if not isinstance(record, dict):
             continue
         stored_hash = str(record.get("key_hash", ""))
         if stored_hash and hmac.compare_digest(stored_hash, key_hash):
-            return {
-                "username": str(record.get("username") or "api"),
-                "is_admin": bool(record.get("is_admin", False)),
-                "api_key_name": str(record.get("name") or "API key"),
-            }
+            return str(kid), record
+        stored_raw = str(record.get("key", ""))
+        if stored_raw and hmac.compare_digest(stored_raw, raw_key):
+            return str(kid), record
     return None
+
+
+def _api_user_from_request(request):
+    raw_key = _extract_raw_api_key(request)
+    found = _find_api_key_record(raw_key)
+    if not found:
+        return None
+    kid, record = found
+    if not record.get("active", True):
+        return None
+    return {
+        "username": str(record.get("username") or "api"),
+        "is_admin": bool(record.get("is_admin", False)),
+        "api_key_id": kid,
+        "api_key_name": str(record.get("name") or "API key"),
+    }
 
 
 def _make_session_token() -> str:
@@ -709,16 +791,28 @@ async def stop_group_workers(group_id: str):
     accs = target.get("accounts", [])
     clan_id = str(target.get("clan_id") or "")
 
-    # Cancel all workers for this group's accounts
+    # Cancel all workers & matches for this group's accounts
     stopped = 0
     for a in accs:
-        uid = str(a.get("uid") or a.get("account_id") or "")
-        if uid and uid in bot_state.account_workers:
-            task = bot_state.account_workers.pop(uid)
-            if not task.done():
-                task.cancel()
-            stopped += 1
-        bot_state.update_status(uid, "OFFLINE")
+        uid = str(a.get("uid") or "")
+        acc_id = str(a.get("account_id") or "")
+        for k in {uid, acc_id, bot_state.auth_to_game_id.get(uid), bot_state.game_to_auth_id.get(acc_id)}:
+            if not k:
+                continue
+            try:
+                br_engine.cancel_matches_for_uid(k)
+            except Exception:
+                pass
+            if k in bot_state.account_workers:
+                task = bot_state.account_workers.pop(k)
+                if not task.done():
+                    task.cancel()
+                stopped += 1
+        target_id = acc_id or uid
+        if target_id:
+            bot_state.update_status(target_id, "OFFLINE", 0)
+        if uid and uid != target_id:
+            bot_state.update_status(uid, "OFFLINE", 0)
 
     bot_state.log(f"[TIMER] Group {group_id} (Clan {clan_id}) stopped: {stopped} workers cancelled", "success")
     return True, clan_id
@@ -739,12 +833,153 @@ def are_all_groups_completed(clan_id: str) -> bool:
     return True
 
 
+def get_running_guild_ids() -> set:
+    """Return unique clan_ids currently running (actively creating, running timer, or live workers)."""
+    running = set()
+    now = time.time()
+
+    if bot_state.creating:
+        active_cid = str(bot_state.create_meta.get("clan_id") or "").strip()
+        if active_cid:
+            running.add(active_cid)
+
+    for gid, timer in list(bot_state.group_timers.items()):
+        if timer.get("status") == "running":
+            cid = str(timer.get("clan_id") or "").strip()
+            if not cid:
+                continue
+            dur = int(timer.get("duration_minutes", 0) or 0) * 60
+            started = float(timer.get("started_at", 0) or 0)
+            if dur <= 0 or (now - started) < dur:
+                running.add(cid)
+
+    for t in load_all_team_files():
+        cid = str(t.get("clan_id") or "").strip()
+        gid = str(t.get("group_id") or cid or "").strip()
+        if not cid or cid in running:
+            continue
+        timer = bot_state.group_timers.get(gid)
+        if timer and timer.get("status") == "completed":
+            continue
+        for a in t.get("accounts", []):
+            auid = str(a.get("uid") or "")
+            acc_id = str(a.get("account_id") or auid)
+            w = bot_state.account_workers.get(auid) or bot_state.account_workers.get(acc_id)
+            live = bot_state.get_account(auid) or bot_state.get_account(acc_id)
+            st = str(live.get("status") or "").upper()
+            paused = bool(live.get("is_paused") or st == "PAUSED")
+            active_m = int(live.get("active_matches", 0) or 0)
+            if active_m > 0:
+                running.add(cid)
+                break
+            if w and not w.done() and not paused and st not in ("OFFLINE", "ERROR", "STOPPED", "COMPLETED"):
+                running.add(cid)
+                break
+    return running
+
+
+def count_running_guilds() -> int:
+    """Count unique guilds currently running."""
+    return len(get_running_guild_ids())
+
+
+def _start_guild_launch(guild_id: str, count: int, region: str, bio_prefix: str, guest_prefix: str, timer_minutes: int, source: str, from_queue: bool = False) -> dict:
+    """Synchronously reserve creation slot and schedule squad creation."""
+    bot_state.creating = True
+    bot_state.create_meta["active"] = True
+    bot_state.create_meta["clan_id"] = str(guild_id)
+    bot_state.create_meta["region"] = region
+    msg = f"Auto-launching {count} bots for guild {guild_id} from queue" if from_queue else f"Launching {count} bots for guild {guild_id}"
+    response_data = {
+        "ok": True,
+        "status": "launching",
+        "message": msg,
+        "guild_id": str(guild_id),
+        "count": int(count),
+        "region": region,
+        "bio_prefix": bio_prefix,
+        "guest_prefix": guest_prefix,
+        "timer_minutes": int(timer_minutes),
+        "queued": False,
+        "from_queue": from_queue,
+    }
+    asyncio.create_task(create_four_accounts(region, str(guild_id), count, "HARDIK", None, bio_prefix, guest_prefix, timer_minutes))
+    bot_state.record_launch(str(guild_id), count, region)
+    bot_state.record_launch_request(str(guild_id), count, region, response_data, source)
+    return response_data
+
+
+async def enqueue_or_launch_guild(guild_id: str, count: int, region: str, bio_prefix: str, guest_prefix: str, timer_minutes: int, source: str) -> dict:
+    """Launch immediately if a concurrent slot is available; otherwise enqueue."""
+    async with bot_state._queue_lock:
+        running_ids = get_running_guild_ids()
+        if len(running_ids) >= bot_state.max_concurrent_guilds or bot_state.creating:
+            queue_entry = {
+                "id": f"{int(time.time() * 1000)}_{guild_id}_{len(bot_state.guild_queue)}",
+                "guild_id": str(guild_id),
+                "count": int(count),
+                "region": region,
+                "bio_prefix": bio_prefix,
+                "guest_prefix": guest_prefix,
+                "timer_minutes": int(timer_minutes),
+                "source": source,
+                "queued_at": time.time(),
+            }
+            bot_state.guild_queue.append(queue_entry)
+            save_guild_queue(bot_state.guild_queue)
+            pos = len(bot_state.guild_queue)
+            reason = "another squad is initializing" if (len(running_ids) < bot_state.max_concurrent_guilds and bot_state.creating) else f"max concurrent guilds: {bot_state.max_concurrent_guilds}"
+            bot_state.log(f"[QUEUE] Guild {guild_id} queued at #{pos} ({reason})", "info")
+            resp = {
+                "ok": True,
+                "status": "queued",
+                "message": f"Guild {guild_id} is in queue at position #{pos} ({reason})",
+                "guild_id": str(guild_id),
+                "count": int(count),
+                "region": region,
+                "bio_prefix": bio_prefix,
+                "guest_prefix": guest_prefix,
+                "timer_minutes": int(timer_minutes),
+                "queued": True,
+                "queue_position": pos,
+                "running_guilds": len(running_ids),
+                "max_concurrent_guilds": bot_state.max_concurrent_guilds,
+            }
+            bot_state.record_launch_request(str(guild_id), count, region, resp, source)
+            return resp
+        return _start_guild_launch(guild_id, count, region, bio_prefix, guest_prefix, timer_minutes, source, from_queue=False)
+
+
+async def process_guild_queue():
+    """If a slot is free (running guilds < max_concurrent_guilds),
+    auto-start the next queued guild launch."""
+    async with bot_state._queue_lock:
+        if not bot_state.guild_queue:
+            return
+        if bot_state.creating:
+            return
+        running_ids = get_running_guild_ids()
+        if len(running_ids) >= bot_state.max_concurrent_guilds:
+            return
+        entry = bot_state.guild_queue.pop(0)
+        save_guild_queue(bot_state.guild_queue)
+        guild_id = str(entry["guild_id"])
+        count = int(entry.get("count", 4) or 4)
+        region = str(entry.get("region", "BD") or "BD").upper()
+        bio_prefix = entry.get("bio_prefix", "")
+        guest_prefix = entry.get("guest_prefix", "HARDIK")
+        timer_minutes = int(entry.get("timer_minutes", 0) or 0)
+        source = entry.get("source", "api")
+        bot_state.log(f"[QUEUE] Auto-starting queued guild {guild_id} (slot free: {len(running_ids)}/{bot_state.max_concurrent_guilds})", "success")
+        _start_guild_launch(guild_id, count, region, bio_prefix, guest_prefix, timer_minutes, source, from_queue=True)
+
+
 async def check_group_timers():
-    """Background task: checks every 30s for expired group timers.
+    """Background task: checks every 5s for expired group timers and free queue slots.
     Stops only the expired group. Guild moves to Completed only when ALL its groups are done."""
     while True:
         try:
-            await asyncio.sleep(30)
+            await asyncio.sleep(5)
             now = time.time()
             expired = []
             for gid, timer in list(bot_state.group_timers.items()):
@@ -761,32 +996,52 @@ async def check_group_timers():
                     bot_state.group_timers[gid]["status"] = "completed"
                     bot_state.group_timers[gid]["stopped_at"] = now
                     bot_state.log(f"[TIMER] Group {gid} timer expired — squad stopped", "success")
-                    # Check if all groups in this clan are now completed
                     if are_all_groups_completed(clan_id):
                         bot_state.log(f"[TIMER] All groups in Clan {clan_id} completed — guild moved to Completed", "success")
             if expired:
                 save_group_timers(bot_state.group_timers)
+            if bot_state.guild_queue and not bot_state.creating and count_running_guilds() < bot_state.max_concurrent_guilds:
+                await process_guild_queue()
         except Exception as e:
             bot_state.log(f"[TIMER] Checker error: {e}", "error")
-def load_bio_prefix() -> str:
+def load_bio_settings() -> dict:
     try:
         if os.path.exists(BIO_PREFIX_FILE):
             with open(BIO_PREFIX_FILE, "r", encoding="utf-8") as f:
                 d = json.load(f)
-            return str(d.get("prefix", ""))
+            if isinstance(d, dict):
+                return {
+                    "prefix": str(d.get("prefix", "") or ""),
+                    "guest_prefix": str(d.get("guest_prefix", "HARDIK") or "HARDIK"),
+                    "timer_minutes": max(0, int(d.get("timer_minutes", 0) or 0)),
+                }
     except Exception:
         pass
-    return ""
+    return {"prefix": "", "guest_prefix": "HARDIK", "timer_minutes": 0}
 
 
-def save_bio_prefix(prefix: str):
+def save_bio_settings(prefix: str, guest_prefix: Optional[str] = None, timer_minutes: Optional[int] = None):
     try:
+        cur = load_bio_settings()
+        data = {
+            "prefix": str(prefix),
+            "guest_prefix": str(guest_prefix).strip() if guest_prefix is not None and str(guest_prefix).strip() else cur.get("guest_prefix", "HARDIK"),
+            "timer_minutes": max(0, int(timer_minutes)) if timer_minutes is not None else cur.get("timer_minutes", 0),
+        }
         tmp = BIO_PREFIX_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"prefix": prefix}, f, ensure_ascii=False, indent=2)
+            json.dump(data, f, ensure_ascii=False, indent=2)
         os.replace(tmp, BIO_PREFIX_FILE)
     except Exception:
         pass
+
+
+def load_bio_prefix() -> str:
+    return load_bio_settings().get("prefix", "")
+
+
+def save_bio_prefix(prefix: str):
+    save_bio_settings(prefix)
 
 
 
@@ -2638,8 +2893,8 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 cache_set(uid_s, entry)
                 br_engine.cache_set(uid_s, entry)
 
-        # Apply saved bio prefix to all generated accounts (before guild join / worker launch)
-        bio_prefix = load_bio_prefix()
+        # Apply bio prefix to all generated accounts (passed value or saved default)
+        bio_prefix = str(bio_prefix or "").strip() or load_bio_prefix()
         if bio_prefix:
             _prog(f"[BIO] Applying bio prefix '{bio_prefix}' to {len(accounts)} accounts...")
 
@@ -2699,6 +2954,11 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
     finally:
         bot_state.creating = False
         bot_state.create_meta["active"] = False
+        bot_state.create_meta["clan_id"] = ""
+        try:
+            asyncio.get_running_loop().create_task(process_guild_queue())
+        except Exception:
+            pass
 
 
 # ==================== WEB HANDLERS & ROUTING ====================
@@ -2895,13 +3155,16 @@ async def api_create_team(request):
     try:
         body = await request.json()
         region = str(body.get("region", "BD")).upper()
-        clan_id = str(body.get("clan_id", "")).strip() or "3101807266"
-        count = int(body.get("count", 4))
-        if bot_state.creating:
-            return aiohttp.web.json_response({"ok": False, "error": "Creation already in progress"})
-        count = max(1, min(4, count))
-        asyncio.create_task(create_four_accounts(region, clan_id, count, "HARDIK"))
-        return aiohttp.web.json_response({"ok": True, "msg": f"Creating {count} CGU bots for {region}..."})
+        clan_id = str(body.get("clan_id") or body.get("guild_id") or "").strip() or "3101807266"
+        count = max(1, min(4, int(body.get("count", 4) or 4)))
+        defaults = load_bio_settings()
+        bio_prefix = str(body.get("bio_prefix") or "").strip() or defaults["prefix"]
+        guest_prefix = str(body.get("guest_prefix") or "").strip() or defaults["guest_prefix"]
+        raw_tm = body.get("timer_minutes")
+        timer_minutes = max(0, int(raw_tm)) if (raw_tm is not None and str(raw_tm).strip() != "") else defaults["timer_minutes"]
+        resp = await enqueue_or_launch_guild(clan_id, count, region, bio_prefix, guest_prefix, timer_minutes, "web")
+        resp["msg"] = resp["message"]
+        return aiohttp.web.json_response(resp)
     except Exception as e:
         return aiohttp.web.json_response({"ok": False, "error": str(e)})
 
@@ -3307,6 +3570,7 @@ async def api_team_delete(request):
                 del_gid = str(d.get("group_id") or "")
                 if del_gid:
                     _team_states.pop(del_gid, None)
+                    bot_state.group_timers.pop(del_gid, None)
                     try:
                         br_engine._team_states.pop(del_gid, None)
                     except Exception:
@@ -3332,6 +3596,9 @@ async def api_team_delete(request):
                 _invalidate_teams_memo()
             except Exception:
                 pass
+    if paths:
+        save_group_timers(bot_state.group_timers)
+        await process_guild_queue()
     return aiohttp.web.json_response({"ok": True, "deleted": len(paths)})
 
 
@@ -3340,6 +3607,14 @@ def _restart_team_accounts(t: dict) -> int:
     reg = str(t.get("region") or "BD").upper()
     clan = str(t.get("clan_id") or "")
     gid = str(t.get("group_id") or clan or "default")
+    if gid in bot_state.group_timers and bot_state.group_timers[gid].get("status") == "completed":
+        if int(bot_state.group_timers[gid].get("duration_minutes", 0) or 0) > 0:
+            bot_state.group_timers[gid]["status"] = "running"
+            bot_state.group_timers[gid]["started_at"] = time.time()
+            bot_state.group_timers[gid].pop("stopped_at", None)
+        else:
+            bot_state.group_timers.pop(gid, None)
+        save_group_timers(bot_state.group_timers)
     affected = 0
     for a in t.get("accounts", []):
         u = str(a.get("uid") or "")
@@ -4161,68 +4436,254 @@ async def api_admin_history(request):
     return aiohttp.web.json_response({"ok": True, "history": rows[:500]})
 
 
-async def api_v1_launch(request):
-    """Launch a guild without account or credit checks."""
-    try:
-        body = await request.json()
-    except Exception:
-        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
-
+def _parse_launch_payload(body: dict) -> Tuple[Optional[dict], Optional[aiohttp.web.Response]]:
     guild_id = str(body.get("guild_id") or body.get("clan_id") or "").strip()
     if not guild_id:
-        return aiohttp.web.json_response(
+        return None, aiohttp.web.json_response(
             {"ok": False, "error": "guild_id is required to launch"},
             status=400,
         )
     if not guild_id.isdigit():
-        return aiohttp.web.json_response(
+        return None, aiohttp.web.json_response(
             {"ok": False, "error": "guild_id must contain digits only"},
             status=400,
         )
     count = max(1, min(4, int(body.get("count", 4) or 4)))
     region = str(body.get("region", "BD") or "BD").upper()
-    # If API request doesn't provide these, fall back to saved defaults
-    saved_bio = load_bio_prefix()
-    bio_prefix = str(body.get("bio_prefix") or "").strip() or saved_bio
-    guest_prefix = str(body.get("guest_prefix") or "").strip() or "HARDIK"
-    timer_minutes = int(body.get("timer_minutes") or 0)
-    if timer_minutes < 0:
-        timer_minutes = 0
-    if bot_state.creating:
-        return aiohttp.web.json_response(
-            {"ok": False, "error": "Another launch is already in progress"},
-            status=409,
-        )
-    response_data = {
-        "ok": True,
-        "message": f"Launching {count} bots for guild {guild_id}",
+    defaults = load_bio_settings()
+    bio_prefix = str(body.get("bio_prefix") or "").strip() or defaults["prefix"]
+    guest_prefix = str(body.get("guest_prefix") or "").strip() or defaults["guest_prefix"]
+    raw_tm = body.get("timer_minutes")
+    if raw_tm is not None and str(raw_tm).strip() != "":
+        timer_minutes = max(0, int(raw_tm))
+    else:
+        timer_minutes = defaults["timer_minutes"]
+    return {
         "guild_id": guild_id,
         "count": count,
         "region": region,
         "bio_prefix": bio_prefix,
         "guest_prefix": guest_prefix,
         "timer_minutes": timer_minutes,
-    }
-    asyncio.create_task(create_four_accounts(region, guild_id, count, "HARDIK", None, bio_prefix, guest_prefix, timer_minutes))
-    bot_state.record_launch(guild_id, count, region)
-    launch_source = str(request.headers.get("X-Launch-Source", "api")).lower()
-    bot_state.record_launch_request(guild_id, count, region, response_data, launch_source)
+    }, None
+
+
+async def api_web_launch(request):
+    """Web dashboard launch endpoint (does not require external API key)."""
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    parsed, err_resp = _parse_launch_payload(body)
+    if err_resp:
+        return err_resp
+    response_data = await enqueue_or_launch_guild(
+        parsed["guild_id"], parsed["count"], parsed["region"],
+        parsed["bio_prefix"], parsed["guest_prefix"], parsed["timer_minutes"], "web"
+    )
+    return aiohttp.web.json_response(response_data)
+
+
+async def api_v1_launch(request):
+    """External API launch endpoint — requires a valid API key and enforces per-key launch limit."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    raw_key = _extract_raw_api_key(request, body if isinstance(body, dict) else None)
+    if not raw_key:
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "API key required (pass X-API-Key header, Authorization: Bearer <key>, or api_key)"},
+            status=401,
+        )
+    found = _find_api_key_record(raw_key)
+    if not found:
+        return aiohttp.web.json_response({"ok": False, "error": "Invalid API key"}, status=401)
+    kid, rec = found
+    if not rec.get("active", True):
+        return aiohttp.web.json_response({"ok": False, "error": "API key is disabled"}, status=403)
+
+    if not isinstance(body, dict) or not body:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+
+    parsed, err_resp = _parse_launch_payload(body)
+    if err_resp:
+        return err_resp
+
+    async with bot_state._api_key_lock:
+        keys = _load_api_keys()
+        cur = keys.get(kid)
+        if not cur:
+            return aiohttp.web.json_response({"ok": False, "error": "Invalid API key"}, status=401)
+        if not cur.get("active", True):
+            return aiohttp.web.json_response({"ok": False, "error": "API key is disabled"}, status=403)
+        limit = int(cur.get("launch_limit", 0) or 0)
+        used = int(cur.get("launches_used", 0) or 0)
+        if limit > 0 and used >= limit:
+            return aiohttp.web.json_response({
+                "ok": False,
+                "error": f"Launch limit reached for API key '{cur.get('name', 'API Key')}' ({used}/{limit})",
+                "launches_used": used,
+                "launch_limit": limit,
+            }, status=429)
+        cur["launches_used"] = used + 1
+        cur["last_used_at"] = time.time()
+        keys[kid] = cur
+        _save_api_keys(keys)
+        key_name = str(cur.get("name") or "API Key")
+        new_used = cur["launches_used"]
+
+    response_data = await enqueue_or_launch_guild(
+        parsed["guild_id"], parsed["count"], parsed["region"],
+        parsed["bio_prefix"], parsed["guest_prefix"], parsed["timer_minutes"], "api"
+    )
+    response_data["api_key_name"] = key_name
+    response_data["launches_used"] = new_used
+    response_data["launch_limit"] = limit
+    response_data["launches_remaining"] = max(0, limit - new_used) if limit > 0 else None
     return aiohttp.web.json_response(response_data)
 
 
 async def api_v1_info(request):
-    """Return read-only runtime and guild information."""
+    """Return read-only runtime and guild information (requires valid active API key)."""
+    raw_key = _extract_raw_api_key(request)
+    if not raw_key:
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "API key required (pass X-API-Key header, Authorization: Bearer <key>, or api_key)"},
+            status=401,
+        )
+    found = _find_api_key_record(raw_key)
+    if not found:
+        return aiohttp.web.json_response({"ok": False, "error": "Invalid API key"}, status=401)
+    kid, rec = found
+    if not rec.get("active", True):
+        return aiohttp.web.json_response({"ok": False, "error": "API key is disabled"}, status=403)
+
     stats_response = await api_stats(request)
     try:
         stats = json.loads(stats_response.text or "{}")
     except Exception:
         stats = {}
 
+    limit = int(rec.get("launch_limit", 0) or 0)
+    used = int(rec.get("launches_used", 0) or 0)
     return aiohttp.web.json_response({
         "ok": True,
+        "api_key": {
+            "name": str(rec.get("name") or "API Key"),
+            "launch_limit": limit,
+            "launches_used": used,
+            "launches_remaining": max(0, limit - used) if limit > 0 else None,
+        },
         "stats": stats,
         "teams": load_all_team_files(),
     })
+
+
+# ==================== API KEY MANAGEMENT ====================
+async def api_keys_list(request):
+    keys = _load_api_keys()
+    items = []
+    for kid, rec in keys.items():
+        if not isinstance(rec, dict):
+            continue
+        limit = int(rec.get("launch_limit", 0) or 0)
+        used = int(rec.get("launches_used", 0) or 0)
+        items.append({
+            "id": str(rec.get("id") or kid),
+            "name": str(rec.get("name") or "API Key"),
+            "key": str(rec.get("key") or ""),
+            "key_preview": str(rec.get("key_preview") or ""),
+            "launch_limit": limit,
+            "launches_used": used,
+            "launches_remaining": max(0, limit - used) if limit > 0 else None,
+            "active": bool(rec.get("active", True)),
+            "created_at": float(rec.get("created_at") or 0),
+            "last_used_at": float(rec.get("last_used_at") or 0),
+        })
+    items.sort(key=lambda x: x["created_at"], reverse=True)
+    return aiohttp.web.json_response({"ok": True, "keys": items})
+
+
+async def api_keys_create(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    name = str(body.get("name") or "").strip() or f"API Key {len(_load_api_keys()) + 1}"
+    if len(name) > 60:
+        return aiohttp.web.json_response({"ok": False, "error": "Key name too long (max 60 chars)"}, status=400)
+    try:
+        launch_limit = max(0, int(body.get("launch_limit", 0) or 0))
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "Invalid launch_limit"}, status=400)
+
+    raw_key = "hg_" + secrets.token_hex(16)
+    key_id = "k_" + secrets.token_hex(6)
+    rec = {
+        "id": key_id,
+        "name": name,
+        "key": raw_key,
+        "key_hash": hashlib.sha256(raw_key.encode()).hexdigest(),
+        "key_preview": f"{raw_key[:10]}...{raw_key[-4:]}",
+        "launch_limit": launch_limit,
+        "launches_used": 0,
+        "active": True,
+        "created_at": time.time(),
+        "last_used_at": 0,
+    }
+    async with bot_state._api_key_lock:
+        keys = _load_api_keys()
+        keys[key_id] = rec
+        _save_api_keys(keys)
+    return aiohttp.web.json_response({"ok": True, "key": rec})
+
+
+async def api_keys_update(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    key_id = str(body.get("id") or "").strip()
+    if not key_id:
+        return aiohttp.web.json_response({"ok": False, "error": "Key id required"}, status=400)
+    async with bot_state._api_key_lock:
+        keys = _load_api_keys()
+        rec = keys.get(key_id)
+        if not rec:
+            return aiohttp.web.json_response({"ok": False, "error": "API key not found"}, status=404)
+        if "name" in body and str(body["name"]).strip():
+            rec["name"] = str(body["name"]).strip()[:60]
+        if "launch_limit" in body and body["launch_limit"] is not None:
+            try:
+                rec["launch_limit"] = max(0, int(body["launch_limit"]))
+            except Exception:
+                return aiohttp.web.json_response({"ok": False, "error": "Invalid launch_limit"}, status=400)
+        if "active" in body:
+            rec["active"] = bool(body["active"])
+        if body.get("reset_used"):
+            rec["launches_used"] = 0
+        keys[key_id] = rec
+        _save_api_keys(keys)
+    return aiohttp.web.json_response({"ok": True, "key": rec})
+
+
+async def api_keys_delete(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    key_id = str(body.get("id") or "").strip()
+    if not key_id:
+        return aiohttp.web.json_response({"ok": False, "error": "Key id required"}, status=400)
+    async with bot_state._api_key_lock:
+        keys = _load_api_keys()
+        if key_id not in keys:
+            return aiohttp.web.json_response({"ok": False, "error": "API key not found"}, status=404)
+        keys.pop(key_id, None)
+        _save_api_keys(keys)
+    return aiohttp.web.json_response({"ok": True, "deleted": key_id})
 
 
 # ==================== VERSIONED API & DOCUMENTATION ====================
@@ -4270,7 +4731,7 @@ async def api_v1_docs(request):
         "name": "Hardik Glory API",
         "version": "1",
         "base_url": "/api/v1",
-        "authentication": None,
+        "authentication": "X-API-Key header, Authorization: Bearer <key>, or api_key param",
         "routes": route_docs,
     })
 
@@ -4305,9 +4766,12 @@ async def api_success_logs(request):
 
 # ==================== BIO PREFIX API ====================
 async def api_bio_prefix_get(request):
+    s = load_bio_settings()
     return aiohttp.web.json_response({
         "ok": True,
-        "prefix": load_bio_prefix(),
+        "prefix": s["prefix"],
+        "guest_prefix": s["guest_prefix"],
+        "timer_minutes": s["timer_minutes"],
     })
 
 
@@ -4319,11 +4783,97 @@ async def api_bio_prefix_set(request):
     prefix = str(body.get("prefix", "")).strip()
     if len(prefix) > 100:
         return aiohttp.web.json_response({"ok": False, "error": "Bio prefix too long (max 100 chars)"}, status=400)
-    save_bio_prefix(prefix)
+    guest_prefix = body.get("guest_prefix")
+    raw_tm = body.get("timer_minutes")
+    timer_minutes = None
+    if raw_tm is not None and str(raw_tm).strip() != "":
+        timer_minutes = max(0, int(raw_tm))
+    elif "timer_minutes" in body:
+        timer_minutes = 0
+    save_bio_settings(prefix, guest_prefix=guest_prefix, timer_minutes=timer_minutes)
+    saved = load_bio_settings()
     return aiohttp.web.json_response({
         "ok": True,
-        "prefix": prefix,
-        "message": "Bio prefix saved. Will be applied to newly generated accounts.",
+        "prefix": saved["prefix"],
+        "guest_prefix": saved["guest_prefix"],
+        "timer_minutes": saved["timer_minutes"],
+        "message": "Bio & Timer settings saved.",
+    })
+
+
+async def api_guild_concurrent_get(request):
+    """Get max concurrent guilds setting."""
+    return aiohttp.web.json_response({
+        "ok": True,
+        "max_concurrent_guilds": bot_state.max_concurrent_guilds,
+        "running_guilds": count_running_guilds(),
+        "queued": len(bot_state.guild_queue),
+    })
+
+
+async def api_guild_concurrent_set(request):
+    """Set max concurrent guilds."""
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    try:
+        val = int(body.get("max_concurrent_guilds", 0))
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "Invalid number"}, status=400)
+    if val < 1:
+        return aiohttp.web.json_response({"ok": False, "error": "min 1"}, status=400)
+    bot_state.max_concurrent_guilds = val
+    save_max_concurrent_guilds(val)
+    await process_guild_queue()
+    return aiohttp.web.json_response({
+        "ok": True,
+        "max_concurrent_guilds": bot_state.max_concurrent_guilds,
+        "running_guilds": count_running_guilds(),
+        "queued": len(bot_state.guild_queue),
+        "message": f"Max concurrent guilds set to {val}",
+    })
+
+
+async def api_guild_queue(request):
+    """Get current guild queue."""
+    return aiohttp.web.json_response({
+        "ok": True,
+        "queue": bot_state.guild_queue,
+        "queue_length": len(bot_state.guild_queue),
+        "max_concurrent_guilds": bot_state.max_concurrent_guilds,
+        "running_guilds": count_running_guilds(),
+    })
+
+
+async def api_guild_queue_remove(request):
+    """Remove an entry from the guild queue."""
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    qid = str(body.get("id") or "").strip()
+    idx = body.get("index")
+    removed = None
+    async with bot_state._queue_lock:
+        if qid:
+            for i, item in enumerate(bot_state.guild_queue):
+                if str(item.get("id") or "") == qid:
+                    removed = bot_state.guild_queue.pop(i)
+                    break
+        elif idx is not None:
+            i = int(idx)
+            if 0 <= i < len(bot_state.guild_queue):
+                removed = bot_state.guild_queue.pop(i)
+        if removed:
+            save_guild_queue(bot_state.guild_queue)
+    if not removed:
+        return aiohttp.web.json_response({"ok": False, "error": "Queue item not found"}, status=404)
+    return aiohttp.web.json_response({
+        "ok": True,
+        "removed": removed,
+        "queue": bot_state.guild_queue,
+        "queue_length": len(bot_state.guild_queue),
     })
 
 
@@ -4336,22 +4886,57 @@ async def api_guild_timers(request):
 
 
 async def api_guild_stop(request):
-    """Manually stop a group (squad) by group_id."""
+    """Manually stop a squad (group_id) or entire guild (clan_id) and mark completed."""
     try:
         body = await request.json()
     except Exception:
         return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
     group_id = str(body.get("group_id") or "").strip()
-    if not group_id:
-        return aiohttp.web.json_response({"ok": False, "error": "group_id required"}, status=400)
-    result = await stop_group_workers(group_id)
-    if result:
-        _, clan_id = result
-        bot_state.group_timers[group_id]["status"] = "completed"
-        bot_state.group_timers[group_id]["stopped_at"] = time.time()
+    clan_id = str(body.get("clan_id") or body.get("guild_id") or "").strip()
+    if not group_id and not clan_id:
+        return aiohttp.web.json_response({"ok": False, "error": "group_id or clan_id required"}, status=400)
+
+    target_gids = []
+    if group_id:
+        target_gids.append(group_id)
+    else:
+        for t in load_all_team_files():
+            if str(t.get("clan_id") or "") == clan_id:
+                gid = str(t.get("group_id") or clan_id or "")
+                if gid:
+                    target_gids.append(gid)
+
+    stopped_groups = []
+    now = time.time()
+    for gid in target_gids:
+        result = await stop_group_workers(gid)
+        if result:
+            _, res_clan_id = result
+            t_entry = bot_state.group_timers.get(gid) or {
+                "group_id": gid,
+                "clan_id": res_clan_id,
+                "region": "",
+                "count": 0,
+                "started_at": now,
+                "duration_minutes": 0,
+            }
+            t_entry["status"] = "completed"
+            t_entry["stopped_at"] = now
+            bot_state.group_timers[gid] = t_entry
+            stopped_groups.append(gid)
+
+    if stopped_groups:
         save_group_timers(bot_state.group_timers)
-        return aiohttp.web.json_response({"ok": True, "group_id": group_id, "clan_id": clan_id})
-    return aiohttp.web.json_response({"ok": False, "error": "Group not found", "group_id": group_id})
+        await process_guild_queue()
+        return aiohttp.web.json_response({
+            "ok": True,
+            "group_id": stopped_groups[0],
+            "stopped_groups": stopped_groups,
+            "clan_id": clan_id or bot_state.group_timers[stopped_groups[0]].get("clan_id", ""),
+            "running_guilds": count_running_guilds(),
+            "queued": len(bot_state.guild_queue),
+        })
+    return aiohttp.web.json_response({"ok": False, "error": "Group or guild not found", "group_id": group_id, "clan_id": clan_id})
 
 
 @aiohttp.web.middleware
@@ -4401,6 +4986,12 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_get("/api/guild/timers", api_guild_timers)
     app.router.add_post("/api/guild/stop", api_guild_stop)
 
+    # Guild concurrent limit & queue APIs
+    app.router.add_get("/api/guild/concurrent", api_guild_concurrent_get)
+    app.router.add_post("/api/guild/concurrent", api_guild_concurrent_set)
+    app.router.add_get("/api/guild/queue", api_guild_queue)
+    app.router.add_post("/api/guild/queue/remove", api_guild_queue_remove)
+
     # Account and Squad APIs
     app.router.add_post("/api/create_team", api_create_team)
     app.router.add_post("/api/account/add", api_account_add)
@@ -4416,6 +5007,13 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_post("/api/clan/reset_baseline", api_clan_reset_baseline)
 
     # User & Auth APIs
+
+    # Web launch & API Key Management APIs
+    app.router.add_post("/api/web/launch", api_web_launch)
+    app.router.add_get("/api/keys", api_keys_list)
+    app.router.add_post("/api/keys/create", api_keys_create)
+    app.router.add_post("/api/keys/update", api_keys_update)
+    app.router.add_post("/api/keys/delete", api_keys_delete)
 
     app.router.add_get("/api/v1/docs", api_v1_docs)
     for method, path, handler, _summary in API_V1_ROUTES:

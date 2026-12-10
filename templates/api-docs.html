@@ -22,10 +22,10 @@
   </header>
   <section class="hero">
     <h2>Launch + info API</h2>
-    <p>Only two public API actions are enabled—no login, account, admin, API key, or credit system. Launch requires a numeric <code>guild_id</code> (or <code>clan_id</code>).</p>
+    <p>Protected API — requires a valid API key created from the Dashboard API tab. Launch requires a numeric <code>guild_id</code> (or <code>clan_id</code>).</p>
   </section>
   <section class="auth">
-    <div class="field"><label>Public API</label><input value="No authentication required" disabled></div>
+    <div class="field"><label>API Key (for cURL preview)</label><input id="apiKeyInput" placeholder="Paste your hg_... API key"></div>
     <button class="btn" id="save"><i class="fa-solid fa-rotate"></i> Refresh examples</button>
   </section>
   <div id="routes"><div class="empty">Loading API routes…</div></div>
@@ -36,9 +36,10 @@ let lastRoutes=[];
 function esc(v){return String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#039;"}[c]))}
 function render(routes){
   lastRoutes=routes||[];
+  const key=(document.getElementById("apiKeyInput").value||"").trim()||"YOUR_API_KEY";
   document.getElementById("routes").innerHTML=lastRoutes.map(r=>{
     const body=r.method==="POST"?" -H 'Content-Type: application/json' -d '{\"guild_id\":\"1234567890\",\"count\":4,\"region\":\"IND\"}'":"";
-    return `<article class="route"><div class="method ${r.method.toLowerCase()}">${esc(r.method)}</div><div><div class="path">${esc(r.path)}</div><div class="summary">${esc(r.summary)}</div><code class="curl">curl${body} http://YOUR_HOST:25573${esc(r.path)}</code></div></article>`;
+    return `<article class="route"><div class="method ${r.method.toLowerCase()}">${esc(r.method)}</div><div><div class="path">${esc(r.path)}</div><div class="summary">${esc(r.summary)}</div><code class="curl">curl -H 'X-API-Key: ${esc(key)}'${body} http://${esc(location.host||"YOUR_HOST:25573")}${esc(r.path)}</code></div></article>`;
   }).join("")||'<div class="empty">No routes found.</div>';
 }
 fetch("/api/v1/docs").then(r=>r.json()).then(d=>render(d.routes)).catch(()=>{document.getElementById("routes").innerHTML='<div class="empty">Unable to load route list.</div>'});

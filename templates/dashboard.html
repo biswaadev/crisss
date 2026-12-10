@@ -74,7 +74,16 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .guild-directory-card .g-right{text-align:right;white-space:nowrap}
 .guild-status{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:99px;font-size:11px;font-weight:800;color:var(--ok);background:rgba(126,240,177,.12);border:1px solid rgba(126,240,177,.28)}
 .guild-status.done{color:var(--mut);background:rgba(126,120,160,.12);border-color:var(--ln2)}
+.guild-status.waiting{color:var(--fire2);background:rgba(255,138,61,.12);border:1px solid rgba(255,138,61,.35)}
 .guild-status i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.guild-limit-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 14px;border-radius:12px;background:var(--s2);border:1px solid var(--ln2);margin-bottom:14px}
+.guild-limit-bar .glb-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--dim)}
+.guild-limit-bar input{width:72px;height:32px;padding:0 10px;border-radius:9px;border:1px solid var(--ln2);background:var(--s1);color:var(--tx);font-weight:700;text-align:center}
+.guild-limit-bar .glb-btn{height:32px;padding:0 12px;border-radius:9px;background:var(--fire);color:#071018;font-size:12px;font-weight:800;border:0;cursor:pointer}
+.guild-limit-bar .glb-badge{font-size:12px;color:var(--mut);font-weight:600}
+.g-stop-btn{margin-top:6px;padding:4px 10px;border-radius:8px;border:1px solid rgba(255,107,127,.4);background:rgba(255,107,127,.12);color:#ff6b7f;font-size:11px;font-weight:700;cursor:pointer}
+.g-stop-btn:hover{background:rgba(255,107,127,.22)}
+.guild-detail-only .guild-limit-bar{display:none}
 .guild-detail-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
 .guild-detail-head h3{font:800 18px var(--head)}
 .guild-back{padding:8px 12px;border-radius:10px;background:var(--s2);border:1px solid var(--ln2);font-size:12px;font-weight:700}
@@ -404,7 +413,17 @@ body.guild-focus #page-guilds>.card{min-height:100vh;margin:0;border:0;border-ra
                 <div class="card-title">Guilds</div></div>
             <div class="guild-tabs">
                 <button class="guild-tab active" data-guild-mode="running" onclick="setGuildMode('running',this)">Running <span class="guild-count" id="running-count">0</span></button>
+                <button class="guild-tab" data-guild-mode="queue" onclick="setGuildMode('queue',this)">Queue <span class="guild-count" id="queue-count">0</span></button>
                 <button class="guild-tab" data-guild-mode="completed" onclick="setGuildMode('completed',this)">Completed <span class="guild-count" id="completed-count">0</span></button>
+            </div>
+            <div class="guild-limit-bar">
+                <div class="glb-left">
+                    <i class="fa-solid fa-sliders" style="color:var(--fire)"></i>
+                    <span>Max Running Guilds:</span>
+                    <input id="g-max-concurrent" type="number" min="1" max="50" value="3" aria-label="Max concurrent running guilds">
+                    <button type="button" class="glb-btn" id="g-max-concurrent-save" onclick="saveMaxConcurrent('g-max-concurrent','g-max-concurrent-save')">Save</button>
+                </div>
+                <div class="glb-badge" id="g-concurrent-badge">Running: 0 / 3 · Queued: 0</div>
             </div>
             <!-- Quick Launch Widget -->
             <div class="card" style="margin-top:14px;border:1px solid var(--ln2)">
@@ -480,11 +499,25 @@ body.guild-focus #page-guilds>.card{min-height:100vh;margin:0;border:0;border-ra
 
     <!-- API DOCS -->
     <div class="tab-page" id="page-api-docs">
+        <div class="card" style="margin-bottom:16px">
+            <div class="card-head"><div class="card-ic"><i class="fa-solid fa-key"></i></div><div class="card-title">API Keys &amp; Launch Limits</div></div>
+            <p style="color:var(--mut);font-size:12px;margin-bottom:12px">Create multiple API keys and set an individual launch limit per key (<code>0</code> = unlimited). External API calls require a valid key.</p>
+            <div class="form-grid-2">
+                <div class="field"><label><i class="fa-solid fa-tag"></i> Key Name</label><input id="ak-name" type="text" placeholder="e.g. Client 1" maxlength="60"></div>
+                <div class="field"><label><i class="fa-solid fa-gauge-high"></i> Launch Limit (0 = Unlimited)</label><input id="ak-limit" type="number" placeholder="e.g. 10" min="0" value="10"></div>
+            </div>
+            <div style="display:flex;gap:10px;margin-top:12px">
+                <button class="launch-btn" id="ak-create-btn" style="flex:1" onclick="createApiKey()"><i class="fa-solid fa-plus"></i><span>Create API Key</span></button>
+                <button class="launch-btn" style="width:auto;padding:0 18px" onclick="loadApiKeys()"><i class="fa-solid fa-rotate"></i><span>Refresh</span></button>
+            </div>
+            <div id="ak-list" style="margin-top:16px;display:grid;gap:10px"><div class="empty-groups"><div class="box"><i class="fa-solid fa-key"></i></div><div class="t1">Loading API keys...</div></div></div>
+        </div>
+
         <div class="card">
             <div class="card-head"><div class="card-ic"><i class="fa-solid fa-code"></i></div><div class="card-title">API Docs</div></div>
             <div class="docs-hero">
                 <h3>Hardik Glory API</h3>
-                <p>Public JSON API — no login, API key, credit, or separate page required.</p>
+                <p>Protected JSON API — pass your API key via <code>X-API-Key</code> header, <code>Authorization: Bearer &lt;key&gt;</code>, or <code>api_key</code>.</p>
             </div>
             <div id="api-docs-routes"><div class="empty-groups"><div class="box"><i class="fa-solid fa-hourglass-start"></i></div><div class="t1">Loading API routes...</div></div></div>
         </div>
@@ -508,6 +541,20 @@ body.guild-focus #page-guilds>.card{min-height:100vh;margin:0;border:0;border-ra
             <div style="margin-top:24px">
                 <div class="card-head"><div class="card-ic"><i class="fa-solid fa-list-ul"></i></div><div class="card-title">Active Guild Timers</div></div>
                 <div id="bt-timers-list"><div class="empty-groups"><div class="box"><i class="fa-solid fa-hourglass-start"></i></div><div class="t1">Loading timers...</div></div></div>
+            </div>
+
+            <div style="margin-top:24px">
+                <div class="card-head"><div class="card-ic"><i class="fa-solid fa-sliders-h"></i></div><div class="card-title">Concurrent Guild Limit</div></div>
+                <p style="color:var(--mut);font-size:12px;margin-bottom:12px">Set how many guilds can run at the same time. Extra launches go to queue and auto-start when a slot frees.</p>
+                <div class="form-grid-2">
+                    <div class="field"><label><i class="fa-solid fa-hashtag"></i> Max Concurrent Guilds</label><input id="bt-max-concurrent" type="number" placeholder="e.g. 3" min="1" max="20"></div>
+                    <div class="field"><label><i class="fa-solid fa-clock"></i> Currently Running</label><input id="bt-running-count" type="number" readonly style="background:var(--s2)"></div>
+                </div>
+                <div style="display:flex;gap:10px;margin-top:14px">
+                    <button class="launch-btn" id="bt-max-concurrent-save" style="flex:1" onclick="saveMaxConcurrent()"><i class="fa-solid fa-save"></i><span>Save Limit</span></button>
+                    <button class="launch-btn" id="bt-queue-reload" style="flex:1" onclick="loadQueueStatus()"><i class="fa-solid fa-rotate"></i><span>Reload</span></button>
+                </div>
+                <div id="bt-concurrent-status" style="margin-top:10px;font-size:12px;color:var(--mut)"></div>
             </div>
         </div>
     </div>
@@ -750,18 +797,150 @@ async function loadLogs(){
         }
     }catch(e){}
 }
+async function loadApiKeys(){
+    const list = document.getElementById("ak-list");
+    if(!list) return;
+    try{
+        const r = await fetch("/api/keys");
+        const d = await r.json();
+        const keys = (d.ok && Array.isArray(d.keys)) ? d.keys : [];
+        if(!keys.length){
+            list.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-key"></i></div><div class="t1">No API keys yet</div><div class="t2">Create an API key above to authenticate /api/v1 requests</div></div>`;
+            return;
+        }
+        list.innerHTML = keys.map(k => {
+            const limitTxt = k.launch_limit > 0 ? `${k.launches_used} / ${k.launch_limit}` : `${k.launches_used} / Unlimited`;
+            const remTxt = k.launch_limit > 0 ? `${k.launches_remaining} left` : "Unlimited";
+            const statusCls = k.active ? "guild-status" : "guild-status done";
+            const statusLbl = k.active ? "ACTIVE" : "DISABLED";
+            return `<div class="guild-directory-card" style="cursor:default;flex-direction:column;align-items:stretch;gap:10px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                    <div>
+                        <div class="g-name">${esc(k.name)} <span class="${statusCls}" style="margin-left:6px"><i></i>${statusLbl}</span></div>
+                        <div class="g-meta">Launches: <b>${limitTxt}</b> (${remTxt})</div>
+                    </div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                        <button type="button" class="glb-btn" style="background:var(--s2);color:var(--tx);border:1px solid var(--ln2)" onclick="copyText('${escAttr(k.key)}')"><i class="fa-solid fa-copy"></i> Copy Key</button>
+                        <button type="button" class="glb-btn" style="background:var(--s2);color:var(--tx);border:1px solid var(--ln2)" onclick="toggleApiKey('${escAttr(k.id)}',${k.active ? "false" : "true"})">${k.active ? "Disable" : "Enable"}</button>
+                        <button type="button" class="g-stop-btn" style="margin-top:0" onclick="deleteApiKey('${escAttr(k.id)}')"><i class="fa-solid fa-trash"></i> Delete</button>
+                    </div>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:var(--s2);border:1px solid var(--ln)">
+                    <code style="font-family:var(--mono);font-size:12px;color:var(--ice);overflow-wrap:anywhere">${esc(k.key)}</code>
+                    <div style="display:flex;gap:6px;align-items:center">
+                        <span style="font-size:11px;color:var(--mut)">Limit:</span>
+                        <input id="ak-lim-${escAttr(k.id)}" type="number" min="0" value="${Number(k.launch_limit || 0)}" style="width:76px;height:30px;padding:0 8px;border-radius:8px;border:1px solid var(--ln2);background:var(--s1);color:var(--tx);font-weight:700;text-align:center">
+                        <button type="button" class="glb-btn" style="height:30px;padding:0 10px" onclick="updateApiKeyLimit('${escAttr(k.id)}')">Save</button>
+                        <button type="button" class="glb-btn" style="height:30px;padding:0 10px;background:var(--s1);color:var(--dim);border:1px solid var(--ln2)" onclick="resetApiKeyUsage('${escAttr(k.id)}')" title="Reset launches used to 0">Reset</button>
+                    </div>
+                </div>
+            </div>`;
+        }).join("");
+    }catch(e){
+        list.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-triangle-exclamation"></i></div><div class="t1">Unable to load API keys</div></div>`;
+    }
+}
+
+async function createApiKey(){
+    const nameIn = document.getElementById("ak-name");
+    const limitIn = document.getElementById("ak-limit");
+    const btn = document.getElementById("ak-create-btn");
+    const name = nameIn ? nameIn.value.trim() : "";
+    const launch_limit = limitIn && limitIn.value.trim() !== "" ? Math.max(0, parseInt(limitIn.value, 10) || 0) : 0;
+    if(btn){ btn.disabled = true; }
+    try{
+        const r = await fetch("/api/keys/create", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({name, launch_limit})
+        });
+        const d = await r.json();
+        if(d.ok){
+            toast("API Key created", "success");
+            if(nameIn) nameIn.value = "";
+            await loadApiKeys();
+        }else{
+            toast(d.error || "Failed to create key", "error");
+        }
+    }catch(e){
+        toast("Request failed", "error");
+    }finally{
+        if(btn){ btn.disabled = false; }
+    }
+}
+
+async function updateApiKeyLimit(id){
+    const inp = document.getElementById("ak-lim-" + id);
+    if(!inp) return;
+    const launch_limit = Math.max(0, parseInt(inp.value, 10) || 0);
+    try{
+        const r = await fetch("/api/keys/update", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({id, launch_limit})
+        });
+        const d = await r.json();
+        if(d.ok){ toast("Limit updated", "success"); loadApiKeys(); }
+        else toast(d.error || "Update failed", "error");
+    }catch(e){ toast("Request failed", "error"); }
+}
+
+async function resetApiKeyUsage(id){
+    try{
+        const r = await fetch("/api/keys/update", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({id, reset_used: true})
+        });
+        const d = await r.json();
+        if(d.ok){ toast("Usage reset to 0", "info"); loadApiKeys(); }
+        else toast(d.error || "Reset failed", "error");
+    }catch(e){ toast("Request failed", "error"); }
+}
+
+async function toggleApiKey(id, active){
+    try{
+        const r = await fetch("/api/keys/update", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({id, active})
+        });
+        const d = await r.json();
+        if(d.ok){ toast(active ? "API Key enabled" : "API Key disabled", "info"); loadApiKeys(); }
+        else toast(d.error || "Update failed", "error");
+    }catch(e){ toast("Request failed", "error"); }
+}
+
+async function deleteApiKey(id){
+    try{
+        const r = await fetch("/api/keys/delete", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({id})
+        });
+        const d = await r.json();
+        if(d.ok){ toast("API Key deleted", "info"); loadApiKeys(); }
+        else toast(d.error || "Delete failed", "error");
+    }catch(e){ toast("Request failed", "error"); }
+}
+
+function copyText(txt){
+    if(navigator.clipboard && navigator.clipboard.writeText){
+        navigator.clipboard.writeText(txt).then(()=>toast("Copied to clipboard", "success")).catch(()=>toast("Copy failed", "error"));
+    }else{
+        toast("Copy manually: " + txt, "info");
+    }
+}
+
 async function loadApiDocs(){
+    loadApiKeys();
     const box = document.getElementById("api-docs-routes");
     if(!box || box.dataset.loaded === "true") return;
     try{
         const r = await fetch("/api/v1/docs");
         const d = await r.json();
         const routes = d.routes || [];
+        const host = window.location.host || "YOUR_HOST:25573";
         box.innerHTML = routes.map(route => {
             const request = route.request ? JSON.stringify(route.request, null, 2) : "No request body";
             const response = JSON.stringify(route.response || {}, null, 2);
             const body = route.request ? ` -H 'Content-Type: application/json' -d '${JSON.stringify(route.request)}'` : "";
-            return `<article class="docs-route"><div class="docs-method ${String(route.method).toLowerCase()}">${esc(route.method)}</div><div><div class="docs-path">${esc(route.path)}</div><div class="docs-summary">${esc(route.summary || "")}</div><span class="docs-label">Request</span><code class="docs-json">${esc(request)}</code><span class="docs-label">Response</span><code class="docs-json">${esc(response)}</code><span class="docs-label">cURL</span><code class="docs-curl">curl${body} http://YOUR_HOST:25573${esc(route.path)}</code></div></article>`;
+            return `<article class="docs-route"><div class="docs-method ${String(route.method).toLowerCase()}">${esc(route.method)}</div><div><div class="docs-path">${esc(route.path)}</div><div class="docs-summary">${esc(route.summary || "")}</div><span class="docs-label">Request</span><code class="docs-json">${esc(request)}</code><span class="docs-label">Response</span><code class="docs-json">${esc(response)}</code><span class="docs-label">cURL</span><code class="docs-curl">curl -H 'X-API-Key: YOUR_API_KEY'${body} http://${esc(host)}${esc(route.path)}</code></div></article>`;
         }).join("") || `<div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No API routes found</div></div>`;
         box.dataset.loaded = "true";
     }catch(e){
@@ -822,26 +1001,164 @@ async function saveBioPrefix(){
     }
 }
 
-// ==================== BIO & TIMER UI ====================
-async function loadBioTimerUI(){
+// ==================== CONCURRENT GUILD & QUEUE UI ====================
+function _syncConcurrentWidgets(maxVal, runningVal, queuedVal){
+    const maxN = Number(maxVal || 3);
+    const runN = Number(runningVal || 0);
+    const qN = Number(queuedVal || 0);
+    const btIn = document.getElementById("bt-max-concurrent");
+    if(btIn && document.activeElement !== btIn) btIn.value = maxN;
+    const gIn = document.getElementById("g-max-concurrent");
+    if(gIn && document.activeElement !== gIn) gIn.value = maxN;
+    const running = document.getElementById("bt-running-count");
+    if(running) running.value = runN;
+    const status = document.getElementById("bt-concurrent-status");
+    if(status){
+        status.style.color = "var(--mut)";
+        status.innerText = `Running: ${runN} / ${maxN} · Queued: ${qN}`;
+    }
+    const badge = document.getElementById("g-concurrent-badge");
+    if(badge){
+        badge.innerText = `Running: ${runN} / ${maxN} · Queued: ${qN}`;
+    }
+    const qCount = document.getElementById("queue-count");
+    if(qCount) qCount.innerText = qN;
+}
+
+async function loadQueueStatus(){
     try{
         const [r1, r2] = await Promise.all([
-            fetch("/api/bio/prefix"),
-            fetch("/api/guild/timers")
+            fetch("/api/guild/concurrent"),
+            fetch("/api/guild/queue")
         ]);
         const d1 = await r1.json();
         const d2 = await r2.json();
+        const qList = (d2 && d2.ok && Array.isArray(d2.queue)) ? d2.queue : [];
+        _guildSnapshot.queue = qList;
         if(d1.ok){
-            const input = document.getElementById("bt-bio-prefix");
-            if(input) input.value = d1.prefix || "";
+            _syncConcurrentWidgets(d1.max_concurrent_guilds, d1.running_guilds, qList.length);
         }
-        const guestInput = document.getElementById("bt-guest-prefix");
-        if(guestInput) guestInput.value = localStorage.getItem("bt_guest_prefix") || "HARDIK";
-        const timerInput = document.getElementById("bt-timer-min");
-        if(timerInput) timerInput.value = localStorage.getItem("bt_timer_min") || "";
-        const status = document.getElementById("bt-status");
-        if(status) status.innerText = d1.ok && d1.prefix ? `Bio: "${d1.prefix}"` : "No bio prefix set.";
-        renderGuildTimers(d2.timers || {});
+        renderQueue(qList);
+        if(_guildMode === "queue"){
+            renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats, _guildSnapshot.timers, qList);
+        }
+    }catch(e){
+        const list = document.getElementById("bt-queue-list");
+        if(list) list.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-triangle-exclamation"></i></div><div class="t1">Unable to load queue</div></div>`;
+    }
+}
+
+function renderQueue(queue){
+    const list = document.getElementById("bt-queue-list");
+    if(!list) return;
+    if(!queue || !queue.length){
+        list.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No queued guilds</div></div>`;
+        return;
+    }
+    list.innerHTML = queue.map((q, idx) => {
+        const qTime = q.queued_at ? new Date(q.queued_at * 1000).toLocaleTimeString() : "--";
+        return `<div class="guild-directory-card" style="justify-content:space-between;cursor:default">
+            <div>
+                <div class="g-name">Queue #${idx + 1} · Guild ${esc(q.guild_id)}</div>
+                <div class="g-meta">${q.count || 4} bots · ${esc(q.region || "BD")} · Queued at ${qTime}</div>
+                <div class="g-meta" style="font-size:11px">Source: ${esc(q.source || "api")} · Timer: ${q.timer_minutes || 0} min</div>
+            </div>
+            <div style="text-align:right">
+                <div><span class="guild-status waiting"><i></i>WAITING</span></div>
+                <button type="button" class="g-stop-btn" onclick="removeFromQueue('${escAttr(q.id || "")}',${idx})"><i class="fa-solid fa-xmark"></i> Remove</button>
+            </div>
+        </div>`;
+    }).join("");
+}
+
+async function removeFromQueue(qid, idx){
+    try{
+        const r = await fetch("/api/guild/queue/remove", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify(qid ? {id: qid} : {index: idx})
+        });
+        const d = await r.json();
+        if(d.ok){
+            toast("Removed from queue", "info");
+            await loadQueueStatus();
+            loadBots();
+        }else{
+            toast(d.error || "Failed to remove", "error");
+        }
+    }catch(e){
+        toast("Network error", "error");
+    }
+}
+
+async function saveMaxConcurrent(inputId, btnId){
+    const input = document.getElementById(inputId || "bt-max-concurrent");
+    const btn = document.getElementById(btnId || "bt-max-concurrent-save");
+    const status = document.getElementById("bt-concurrent-status");
+    if(!input || !btn) return;
+    const val = parseInt(input.value.trim(), 10);
+    if(!val || val < 1){ toast("Enter a valid number (>= 1)", "error"); return; }
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+    try{
+        const r = await fetch("/api/guild/concurrent", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({max_concurrent_guilds: val})
+        });
+        const d = await r.json();
+        if(d.ok){
+            _syncConcurrentWidgets(d.max_concurrent_guilds, d.running_guilds, d.queued);
+            if(status){
+                status.style.color = "var(--ok)";
+                status.innerText = `✓ Max concurrent: ${d.max_concurrent_guilds} · Running: ${d.running_guilds} · Queued: ${d.queued}`;
+            }
+            toast(`Max concurrent guilds set to ${d.max_concurrent_guilds}`, "success");
+            await loadQueueStatus();
+            loadBots();
+        }else{
+            if(status){ status.style.color = "var(--err)"; status.innerText = d.error || "Save failed"; }
+            toast(d.error || "Save failed", "error");
+        }
+    }catch(e){
+        if(status){ status.style.color = "var(--err)"; status.innerText = "Network error"; }
+        toast("Network error", "error");
+    }finally{
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+    }
+}
+
+// ==================== BIO & TIMER UI ====================
+async function loadBioTimerUI(){
+    try{
+        await Promise.all([
+            fetch("/api/bio/prefix").then(r=>r.json()).then(d1=>{
+                if(d1.ok){
+                    const input = document.getElementById("bt-bio-prefix");
+                    if(input) input.value = d1.prefix || "";
+                    const guestInput = document.getElementById("bt-guest-prefix");
+                    if(guestInput){
+                        const gp = d1.guest_prefix || localStorage.getItem("bt_guest_prefix") || "HARDIK";
+                        guestInput.value = gp;
+                        localStorage.setItem("bt_guest_prefix", gp);
+                    }
+                    const timerInput = document.getElementById("bt-timer-min");
+                    if(timerInput){
+                        const tm = (d1.timer_minutes !== undefined && d1.timer_minutes !== null && Number(d1.timer_minutes) > 0)
+                            ? String(d1.timer_minutes)
+                            : (localStorage.getItem("bt_timer_min") || "");
+                        timerInput.value = tm;
+                        if(tm) localStorage.setItem("bt_timer_min", tm);
+                    }
+                    const status = document.getElementById("bt-status");
+                    if(status) status.innerText = d1.prefix ? `Bio: "${d1.prefix}"` : "No bio prefix set.";
+                }
+            }),
+            fetch("/api/guild/timers").then(r=>r.json()).then(d2=>{
+                renderGuildTimers(d2.timers || {});
+            }),
+            loadQueueStatus()
+        ]);
     }catch(e){
         const list = document.getElementById("bt-timers-list");
         if(list) list.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-triangle-exclamation"></i></div><div class="t1">Unable to load timers</div></div>`;
@@ -857,10 +1174,10 @@ async function saveBioTimerSettings(){
     if(!bioInput || !btn) return;
 
     const bio = bioInput.value.trim();
-    const guest = guestInput ? guestInput.value.trim() : "HARDIK";
+    const guest = guestInput ? (guestInput.value.trim() || "HARDIK") : "HARDIK";
     const timer = timerInput ? timerInput.value.trim() : "";
+    const timerNum = timer ? Math.max(0, parseInt(timer, 10) || 0) : 0;
 
-    // Save guest prefix and timer to localStorage (per-browser setting)
     if(guestInput) localStorage.setItem("bt_guest_prefix", guest);
     if(timerInput) localStorage.setItem("bt_timer_min", timer);
 
@@ -869,7 +1186,7 @@ async function saveBioTimerSettings(){
     try{
         const r = await fetch("/api/bio/prefix", {
             method:"POST", headers:{"Content-Type":"application/json"},
-            body: JSON.stringify({prefix: bio})
+            body: JSON.stringify({prefix: bio, guest_prefix: guest, timer_minutes: timerNum})
         });
         const d = await r.json();
         if(d.ok){
@@ -972,39 +1289,57 @@ async function quickLaunchGuild(){
     const count = 4;
     const region = regionSelect ? regionSelect.value : "IND";
 
-    // Show launch progress popup (same as old UI)
-    document.getElementById("lm-region").innerText = region;
-    document.getElementById("lm-clan").innerText = clan;
-    document.getElementById("lm-cost").innerText = "Public launch";
-    document.getElementById("lm-foot-btn").innerText = "Launching...";
-    _renderLaunchProgress({step: 1, done: 0, total: count, stage_text: `Connecting to ${region} guest server...`}, count);
-    const premiumLoad = document.getElementById("premium-load");
-    premiumLoad.classList.add("active");
-    premiumLoad.setAttribute("aria-hidden", "false");
-
-    _launchStartedAt = Date.now();
-    if(_launchTimerInt) clearInterval(_launchTimerInt);
-    _launchTimerInt = setInterval(()=>{
-        const sec = Math.max(0, Math.floor((Date.now() - _launchStartedAt) / 1000));
-        const m = Math.floor(sec / 60), s = String(sec % 60).padStart(2, "0");
-        const el = document.getElementById("lm-elapsed");
-        if(el) el.innerText = `${m}:${s}`;
-    }, 500);
-
     btn.disabled = true;
     btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Launching...';
     try{
-        const r = await fetch("/api/v1/launch", {
+        const payload = {guild_id: clan, count, region};
+        const savedGuest = (localStorage.getItem("bt_guest_prefix") || "").trim();
+        const savedTimer = (localStorage.getItem("bt_timer_min") || "").trim();
+        if(savedGuest) payload.guest_prefix = savedGuest;
+        if(savedTimer !== "") payload.timer_minutes = Math.max(0, parseInt(savedTimer, 10) || 0);
+
+        const r = await fetch("/api/web/launch", {
             method:"POST", headers:{"Content-Type":"application/json","X-Launch-Source":"web"},
-            body: JSON.stringify({guild_id: clan, count, region})
-            // bio_prefix, guest_prefix, timer_minutes not sent -> backend uses saved defaults
+            body: JSON.stringify(payload)
         });
         const d = await r.json();
         if(!d.ok){
             toast(d.error || "Launch failed", "error");
-            closeLaunchModal();
+            if(status){ status.style.color = "var(--err)"; status.innerText = d.error || "Launch failed"; }
             return;
         }
+        if(d.queued){
+            toast(`Guild ${clan} added to Queue (#${d.queue_position})`, "info");
+            if(status){
+                status.style.color = "var(--fire2)";
+                status.innerText = `⏳ Guild ${clan} queued at #${d.queue_position} (max ${d.max_concurrent_guilds} running)`;
+            }
+            clanInput.value = "";
+            await loadQueueStatus();
+            loadBots();
+            return;
+        }
+
+        // Show launch progress popup only when actually launching
+        document.getElementById("lm-region").innerText = region;
+        document.getElementById("lm-clan").innerText = clan;
+        document.getElementById("lm-cost").innerText = "Public launch";
+        document.getElementById("lm-foot-btn").innerText = "Launching...";
+        _renderLaunchProgress({step: 1, done: 0, total: count, stage_text: `Connecting to ${region} guest server...`}, count);
+        const premiumLoad = document.getElementById("premium-load");
+        if(premiumLoad){
+            premiumLoad.classList.add("active");
+            premiumLoad.setAttribute("aria-hidden", "false");
+        }
+        _launchStartedAt = Date.now();
+        if(_launchTimerInt) clearInterval(_launchTimerInt);
+        _launchTimerInt = setInterval(()=>{
+            const sec = Math.max(0, Math.floor((Date.now() - _launchStartedAt) / 1000));
+            const m = Math.floor(sec / 60), s = String(sec % 60).padStart(2, "0");
+            const el = document.getElementById("lm-elapsed");
+            if(el) el.innerText = `${m}:${s}`;
+        }, 500);
+
         toast("Guild launching...", "success");
         if(status) status.style.color = "var(--ok)";
         if(status) status.innerText = `✓ Launched guild ${clan} (${count} bots)`;
@@ -1054,7 +1389,7 @@ function clearQuickLaunch(){
 
 let _guildMode = "running";
 let _selectedGuildId = "";
-let _guildSnapshot = {teams:[], accs:[], logs:[], stats:{}};
+let _guildSnapshot = {teams:[], accs:[], logs:[], stats:{}, timers:{}, queue:[]};
 
 function _guildIsRunning(team){
     const active = Number(team.active_matches || 0) > 0;
@@ -1066,7 +1401,7 @@ function _guildIsRunning(team){
 }
 
 function setGuildMode(mode, btn){
-    _guildMode = mode === "completed" ? "completed" : "running";
+    _guildMode = (mode === "completed" || mode === "queue") ? mode : "running";
     document.querySelectorAll(".guild-tab").forEach(b => b.classList.remove("active"));
     if(btn) btn.classList.add("active");
     _selectedGuildId = "";
@@ -1074,13 +1409,34 @@ function setGuildMode(mode, btn){
     if(detail){ detail.hidden = true; detail.innerHTML = ""; }
     const page = document.getElementById("page-guilds");
     if(page) page.classList.remove("guild-detail-only");
-    renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats, _guildSnapshot.timers);
+    renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats, _guildSnapshot.timers, _guildSnapshot.queue);
 }
 
-function renderGuildDirectory(teams, accs, logs, statsData, timers){
+async function stopGuild(clanId, ev){
+    if(ev){ ev.stopPropagation(); ev.preventDefault(); }
+    try{
+        const r = await fetch("/api/guild/stop", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({clan_id: String(clanId)})
+        });
+        const d = await r.json();
+        if(d.ok){
+            toast(`Guild ${clanId} stopped & moved to Completed`, "success");
+            if(_selectedGuildId === String(clanId)) closeGuildDetail();
+            await loadBots();
+        }else{
+            toast(d.error || "Stop failed", "error");
+        }
+    }catch(e){
+        toast("Network error", "error");
+    }
+}
+
+function renderGuildDirectory(teams, accs, logs, statsData, timers, queue){
     const list = document.getElementById("guild-directory");
     if(!list) return;
-    _guildSnapshot = {teams: teams || [], accs: accs || [], logs: logs || [], stats: statsData || {}, timers: timers || {}};
+    const qList = Array.isArray(queue) ? queue : (_guildSnapshot.queue || []);
+    _guildSnapshot = {teams: teams || [], accs: accs || [], logs: logs || [], stats: statsData || {}, timers: timers || {}, queue: qList};
     const grouped = new Map();
     (teams || []).forEach(t => {
         const cid = String(t.clan_id || t.guild_id || t.group_id || "");
@@ -1111,42 +1467,63 @@ function renderGuildDirectory(teams, accs, logs, statsData, timers){
     });
     const running = all.filter(g => g.running);
     const completed = all.filter(g => !g.running);
-    const selected = _guildMode === "completed" ? completed : running;
     const runningCount = document.getElementById("running-count");
+    const queueCount = document.getElementById("queue-count");
     const completedCount = document.getElementById("completed-count");
     if(runningCount) runningCount.innerText = running.length;
+    if(queueCount) queueCount.innerText = qList.length;
     if(completedCount) completedCount.innerText = completed.length;
 
-    // Build new HTML
     let newHtml;
-    if(!selected.length){
-        newHtml = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-${_guildMode === "running" ? "bolt" : "circle-check"}"></i></div><div class="t1">No ${_guildMode} guilds</div><div class="t2">${_guildMode === "running" ? "Launch a guild to see it here" : "Completed guilds will appear here"}</div></div>`;
+    if(_guildMode === "queue"){
+        if(!qList.length){
+            newHtml = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-hourglass-half"></i></div><div class="t1">No guilds in queue</div><div class="t2">When running slots are full, new API or Web guild launches wait here and auto-start when a slot opens</div></div>`;
+        } else {
+            newHtml = qList.map((q, idx) => {
+                const qTime = q.queued_at ? new Date(q.queued_at * 1000).toLocaleTimeString() : "--";
+                const srcLabel = String(q.source || "api").toUpperCase();
+                return `<div class="guild-directory-card" style="cursor:default">
+                    <div>
+                        <div class="g-name">Queue #${idx + 1} · Guild ${esc(q.guild_id)}</div>
+                        <div class="g-meta">ID ${esc(q.guild_id)} · ${esc(q.region || "BD")} · ${q.count || 4} bots · Source: ${esc(srcLabel)} · Timer: ${q.timer_minutes || 0} min · Queued ${qTime}</div>
+                    </div>
+                    <div class="g-right">
+                        <div><span class="guild-status waiting"><i></i>Waiting</span></div>
+                        <button type="button" class="g-stop-btn" onclick="removeFromQueue('${escAttr(q.id || "")}',${idx})"><i class="fa-solid fa-xmark"></i> Remove</button>
+                    </div>
+                </div>`;
+            }).join("");
+        }
     } else {
-        newHtml = selected.map(g => {
-            const first = g.rows[0] || {};
-            const info = first.clan_info || {};
-            const name = info.clan_name || first.clan_name || ("Guild " + g.cid);
-            const region = String(info.region || first.region || "BD").toUpperCase();
-            const active = g.rows.reduce((n, t) => n + Number(t.active_matches || 0), 0);
-            const bots = g.rows.reduce((n, t) => n + Number(t.count || (t.bots_live || []).length || 0), 0);
-            // Compute min remaining timer across all groups in this guild
-            let minRemaining = null;
-            for(const t of g.rows){
-                const gid = String(t.group_id || t.clan_id || t.guild_id || "");
-                const timer = timers[gid];
-                if(timer && timer.status === "running" && timer.duration_minutes > 0){
-                    const started = timer.started_at || 0;
-                    const elapsed = now - started;
-                    const remaining = Math.max(0, Math.floor((timer.duration_minutes * 60 - elapsed) / 60));
-                    if(minRemaining === null || remaining < minRemaining) minRemaining = remaining;
+        const selected = _guildMode === "completed" ? completed : running;
+        if(!selected.length){
+            newHtml = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-${_guildMode === "running" ? "bolt" : "circle-check"}"></i></div><div class="t1">No ${_guildMode} guilds</div><div class="t2">${_guildMode === "running" ? "Launch a guild to see it here" : "Completed guilds will appear here"}</div></div>`;
+        } else {
+            newHtml = selected.map(g => {
+                const first = g.rows[0] || {};
+                const info = first.clan_info || {};
+                const name = info.clan_name || first.clan_name || ("Guild " + g.cid);
+                const region = String(info.region || first.region || "BD").toUpperCase();
+                const active = g.rows.reduce((n, t) => n + Number(t.active_matches || 0), 0);
+                const bots = g.rows.reduce((n, t) => n + Number(t.count || (t.bots_live || []).length || 0), 0);
+                let minRemaining = null;
+                for(const t of g.rows){
+                    const gid = String(t.group_id || t.clan_id || t.guild_id || "");
+                    const timer = timers[gid];
+                    if(timer && timer.status === "running" && timer.duration_minutes > 0){
+                        const started = timer.started_at || 0;
+                        const elapsed = now - started;
+                        const remaining = Math.max(0, Math.floor((timer.duration_minutes * 60 - elapsed) / 60));
+                        if(minRemaining === null || remaining < minRemaining) minRemaining = remaining;
+                    }
                 }
-            }
-            const timerTxt = minRemaining !== null ? `⏳ ${minRemaining}m left` : "";
-            return `<button type="button" class="guild-directory-card" onclick="selectGuild('${escAttr(g.cid)}')">
-                <div><div class="g-name">${esc(name)}</div><div class="g-meta">ID ${esc(g.cid)} · ${esc(region)} · ${g.rows.length} squad${g.rows.length === 1 ? "" : "s"} · ${bots} bots${timerTxt ? " · " + timerTxt : ""}</div></div>
-                <div class="g-right"><span class="guild-status ${g.running ? "" : "done"}"><i></i>${g.running ? (active ? active + " live matches" : "Running") : "Completed"}</span><div class="g-meta">View details <i class="fa-solid fa-arrow-right"></i></div></div>
-            </button>`;
-        }).join("");
+                const timerTxt = minRemaining !== null ? `⏳ ${minRemaining}m left` : "";
+                return `<div role="button" tabindex="0" class="guild-directory-card" onclick="selectGuild('${escAttr(g.cid)}')">
+                    <div><div class="g-name">${esc(name)}</div><div class="g-meta">ID ${esc(g.cid)} · ${esc(region)} · ${g.rows.length} squad${g.rows.length === 1 ? "" : "s"} · ${bots} bots${timerTxt ? " · " + timerTxt : ""}</div></div>
+                    <div class="g-right"><span class="guild-status ${g.running ? "" : "done"}"><i></i>${g.running ? (active ? active + " live matches" : "Running") : "Completed"}</span>${g.running ? `<div><button type="button" class="g-stop-btn" onclick="stopGuild('${escAttr(g.cid)}',event)"><i class="fa-solid fa-stop"></i> Stop</button></div>` : `<div class="g-meta">View details <i class="fa-solid fa-arrow-right"></i></div>`}</div>
+                </div>`;
+            }).join("");
+        }
     }
 
     // Only update DOM if content actually changed (prevents scroll jump on every poll)
@@ -1157,7 +1534,8 @@ function renderGuildDirectory(teams, accs, logs, statsData, timers){
         list.scrollTop = scrollTop;
     }
 
-    if(_selectedGuildId && selected.some(g => g.cid === _selectedGuildId)){
+    const activeList = _guildMode === "completed" ? completed : running;
+    if(_selectedGuildId && _guildMode !== "queue" && activeList.some(g => g.cid === _selectedGuildId)){
         selectGuild(_selectedGuildId);
     }
 }
@@ -1238,10 +1616,22 @@ async function loadBots(){
     if(_loadingBots) return;
     _loadingBots = true;
     try{
-        const [sr, tr, tm] = await Promise.all([fetch("/api/stats"), fetch("/api/teams"), fetch("/api/guild/timers")]);
+        const [sr, tr, tm, qm] = await Promise.all([
+            fetch("/api/stats"),
+            fetch("/api/teams"),
+            fetch("/api/guild/timers"),
+            fetch("/api/guild/queue")
+        ]);
         const d = await sr.json();
         const td = await tr.json();
-        const timers = (tm.ok && tm.timers) ? tm.timers : {};
+        const tmData = await tm.json();
+        const qData = await qm.json();
+        const timers = (tmData.ok && tmData.timers) ? tmData.timers : {};
+        const queue = (qData.ok && Array.isArray(qData.queue)) ? qData.queue : [];
+        if(qData.ok){
+            _syncConcurrentWidgets(qData.max_concurrent_guilds, qData.running_guilds, queue.length);
+            renderQueue(queue);
+        }
         const accs = d.accounts || [];
         const logs = d.logs || [];
         _lastStatsData = d;
@@ -1295,7 +1685,7 @@ async function loadBots(){
         const listEl = document.getElementById("guild-directory");
         const savedScroll = listEl ? listEl.scrollTop : 0;
         const savedWindowScroll = window.scrollY;
-        renderGuildDirectory(myTeams, accs, logs, d, timers);
+        renderGuildDirectory(myTeams, accs, logs, d, timers, queue);
         if(listEl) listEl.scrollTop = savedScroll;
         window.scrollTo(0, savedWindowScroll);
         // Re-render guild detail view if open (realtime update) — preserve detail scroll too
@@ -1645,6 +2035,7 @@ function renderClanBundleParts(cid, clanTeams, accs, logs, statsData){
                         <div class="ch-actions">
                             <button type="button" class="ch-sync-btn" onclick="refreshClanLive('${escAttr(cid)}','${escAttr(region)}',this)"><i class="fa-solid fa-arrows-rotate"></i>Sync Guild Info</button>
                             <button type="button" class="ch-sync-btn" onclick="resetClanBaseline('${escAttr(cid)}','${escAttr(region)}')" title="Set current glory as Started / Was baseline"><i class="fa-solid fa-flag-checkered"></i>Reset Start</button>
+                            <button type="button" class="ch-sync-btn" style="border-color:rgba(255,107,127,.45);color:#ff6b7f" onclick="stopGuild('${escAttr(cid)}')" title="Stop all squads & move guild to Completed"><i class="fa-solid fa-stop"></i>Stop Guild</button>
                             <span class="ch-sync-meta">${esc(syncTimeStr)}</span>
                         </div>
                     </div>
@@ -2193,11 +2584,16 @@ function closeLaunchModal(){
     if(_launchTimerInt){ clearInterval(_launchTimerInt); _launchTimerInt = null; }
     if(_launchPollInt){ clearInterval(_launchPollInt); _launchPollInt = null; }
     const pl = document.getElementById("premium-load");
-    pl.classList.remove("active");
-    pl.setAttribute("aria-hidden", "true");
+    if(pl){
+        pl.classList.remove("active");
+        pl.setAttribute("aria-hidden", "true");
+    }
     const btn = document.getElementById("launch-btn");
-    btn.dataset.loading = "false";
-    btn.querySelector("i").className = "fa-solid fa-bolt";
+    if(btn){
+        btn.dataset.loading = "false";
+        const ic = btn.querySelector("i");
+        if(ic) ic.className = "fa-solid fa-bolt";
+    }
     updateLaunchButton();
 }
 
@@ -2252,14 +2648,27 @@ async function launchGroup(){
     }, 500);
 
     try{
-        const r = await fetch("/api/v1/launch", {
+        const payload = {guild_id: clan, count, region};
+        const savedGuest = (localStorage.getItem("bt_guest_prefix") || "").trim();
+        const savedTimer = (localStorage.getItem("bt_timer_min") || "").trim();
+        if(savedGuest) payload.guest_prefix = savedGuest;
+        if(savedTimer !== "") payload.timer_minutes = Math.max(0, parseInt(savedTimer, 10) || 0);
+
+        const r = await fetch("/api/web/launch", {
             method:"POST", headers:{"Content-Type":"application/json","X-Launch-Source":"web"},
-            body: JSON.stringify({guild_id: clan, count, region})
+            body: JSON.stringify(payload)
         });
         const d = await r.json();
         if(!d.ok){
             toast(d.error || "Failed", "error");
             closeLaunchModal();
+            return;
+        }
+        if(d.queued){
+            closeLaunchModal();
+            toast(`Guild ${clan} added to Queue (#${d.queue_position})`, "info");
+            await loadQueueStatus();
+            loadBots();
             return;
         }
         toast("Guild launching...", "success");
