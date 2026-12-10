@@ -82,11 +82,13 @@ TOKEN_CACHE_FILE = os.path.join(CURRENT_DIR, "token_cache.json")
 DEVICES_FILE = os.path.join(CURRENT_DIR, "devices.json")
 GLORY_FILE = os.path.join(CURRENT_DIR, "glory.json")
 CLAN_HISTORY_FILE = os.path.join(CURRENT_DIR, "clan_history.json")
+LAUNCH_HISTORY_FILE = os.path.join(CURRENT_DIR, "launch_history.json")
 USERS_FILE = os.path.join(CURRENT_DIR, "users.json")
 COUPONS_FILE = os.path.join(CURRENT_DIR, "coupons.json")
 NOTICES_FILE = os.path.join(CURRENT_DIR, "notices.json")
 API_KEYS_FILE = os.path.join(CURRENT_DIR, "api_keys.json")
 TEAMS_DIR = os.path.join(CURRENT_DIR, "teams")
+BIO_PREFIX_FILE = os.path.join(CURRENT_DIR, "bio_prefix.json")
 TEMPLATES_DIR = os.path.join(CURRENT_DIR, "templates")
 ASSETS_DIR = os.path.join(CURRENT_DIR, "assets")
 
@@ -96,6 +98,25 @@ os.makedirs(ASSETS_DIR, exist_ok=True)
 
 TOKEN_CACHE_TTL = 21600
 DEFAULT_USERNAME = os.environ.get("DEFAULT_USERNAME", "akshita")
+
+
+def _load_launch_history() -> list:
+    try:
+        with open(LAUNCH_HISTORY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _save_launch_history(rows: list):
+    try:
+        tmp = LAUNCH_HISTORY_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rows[-500:], f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, LAUNCH_HISTORY_FILE)
+    except Exception:
+        pass
 
 # Battle Royale Configuration (Strictly BR Mode)
 BR_MODE_ID = 1
@@ -202,6 +223,19 @@ def print_info(text: str):
     print_colored(f"[SG INFO] {text}", Colors.CYAN)
 
 
+# ==================== GUILD TIMER STORAGE (early definition for BotState) ====================
+def load_guild_timers() -> dict:
+    try:
+        timer_file = os.path.join(CURRENT_DIR, "guild_timers.json")
+        if os.path.exists(timer_file):
+            with open(timer_file, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
 # ==================== BOT STATE ====================
 class BotState:
     def __init__(self):
@@ -212,6 +246,12 @@ class BotState:
         self.game_to_auth_id: Dict[str, str] = {}
         self.writers: Dict[str, list] = {}
         self.logs: List[dict] = []
+        self.request_logs: List[dict] = []
+        self.launch_requests: List[dict] = _load_launch_history()
+        self.day_key = datetime.now().strftime("%Y-%m-%d")
+        self.launches_today = 0
+        self.matches_completed_today = 0
+        self.matches_started_today = 0
         self.total_matches = 0
         self.matches_started = 0
         self.total_exp_gained = 0
@@ -230,6 +270,8 @@ class BotState:
         self.start_time = time.time()
         self.paused: set = set()
         self.on_match_complete_cb = None
+        self.guild_timers: Dict[str, dict] = load_guild_timers()
+        self.guild_timer_file = os.path.join(CURRENT_DIR, "guild_timers.json")
 
     def log(self, msg: str, level: str = "info"):
         try:
@@ -242,6 +284,54 @@ class BotState:
             print_colored(f"[{t}] [CGU-{lvl.upper()}] {msg}", color)
         except Exception:
             pass
+
+    def _roll_daily_counters(self):
+        today = datetime.now().strftime("%Y-%m-%d")
+        if today != self.day_key:
+            self.day_key = today
+            self.launches_today = 0
+            self.matches_completed_today = 0
+            self.matches_started_today = 0
+
+    def record_launch(self, guild_id: str, count: int, region: str):
+        self._roll_daily_counters()
+        self.launches_today += 1
+        self.log(f"[LAUNCH] Guild {guild_id} queued ({count} bots, {region})", "success")
+
+    def record_request(self, method: str, path: str, source: str, status: int, duration_ms: int):
+        self.request_logs.append({
+            "t": time.time(),
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "method": method,
+            "path": path,
+            "source": source,
+            "status": int(status),
+            "duration_ms": int(duration_ms),
+        })
+        if len(self.request_logs) > 400:
+            self.request_logs = self.request_logs[-400:]
+
+    def record_launch_request(self, guild_id: str, count: int, region: str, response: dict, source: str = "api"):
+        now = datetime.now()
+        self.launch_requests.append({
+            "t": time.time(),
+            "time": now.strftime("%H:%M:%S"),
+            "date": now.strftime("%Y-%m-%d"),
+            "date_time": now.strftime("%m-%d-%Y %H:%M:%S"),
+            "method": "POST",
+            "path": "/api/v1/launch",
+            "source": "web" if source == "web" else "api",
+            "status": 200,
+            "duration_ms": 0,
+            "guild_id": str(guild_id),
+            "count": int(count),
+            "region": str(region),
+            "response": response,
+            "kind": "request",
+        })
+        if len(self.launch_requests) > 500:
+            self.launch_requests = self.launch_requests[-500:]
+        _save_launch_history(self.launch_requests)
 
     def _resolve_uid(self, uid: Any) -> str:
         s = str(uid)
@@ -325,7 +415,9 @@ class BotState:
             a["updated_at"] = time.time()
 
     def increment_match(self, uid):
+        self._roll_daily_counters()
         self.total_matches += 1
+        self.matches_completed_today += 1
         key = self._resolve_uid(uid)
         if key in self.accounts:
             m = self.accounts[key].get("matches", 0) + 1
@@ -335,7 +427,9 @@ class BotState:
             self.accounts[key]["updated_at"] = time.time()
 
     def increment_match_started(self):
+        self._roll_daily_counters()
         self.matches_started += 1
+        self.matches_started_today += 1
 
     def is_paused(self, uid: str) -> bool:
         s = str(uid)
@@ -588,6 +682,102 @@ def save_team_file(clan_id: str, region: str, accounts: list, group_id: Optional
         json.dump(data, f, indent=2)
     _invalidate_teams_memo()
     return gid
+
+
+# ==================== GUILD STOP & TIMER ====================
+async def stop_guild_workers(clan_id: str):
+    """Cancel all bot workers for a guild, delete team file, mark status offline."""
+    clan_id = str(clan_id)
+    teams = load_all_team_files()
+    target = None
+    for t in teams:
+        if str(t.get("clan_id") or "") == clan_id or str(t.get("group_id") or "") == clan_id:
+            target = t
+            break
+    if not target:
+        return False
+
+    gid = str(target.get("group_id") or clan_id)
+    accs = target.get("accounts", [])
+
+    # Cancel all workers for this guild's accounts
+    stopped = 0
+    for a in accs:
+        uid = str(a.get("uid") or a.get("account_id") or "")
+        if uid and uid in bot_state.account_workers:
+            task = bot_state.account_workers.pop(uid)
+            if not task.done():
+                task.cancel()
+            stopped += 1
+        # Also mark account offline
+        bot_state.update_status(uid, "OFFLINE")
+
+    # Delete team file
+    try:
+        team_path = os.path.join(TEAMS_DIR, f"group_{gid}.json")
+        if os.path.exists(team_path):
+            os.remove(team_path)
+        _invalidate_teams_memo()
+    except Exception:
+        pass
+
+    bot_state.log(f"[TIMER] Guild {clan_id} stopped: {stopped} workers cancelled, team deleted", "success")
+    return True
+
+
+async def check_guild_timers():
+    """Background task: checks every 30s for expired guild timers and stops them."""
+    while True:
+        try:
+            await asyncio.sleep(30)
+            now = time.time()
+            expired = []
+            for cid, timer in list(bot_state.guild_timers.items()):
+                if timer.get("status") != "running":
+                    continue
+                started = timer.get("started_at", 0)
+                duration = timer.get("duration_minutes", 0) * 60
+                if duration > 0 and (now - started) >= duration:
+                    expired.append(cid)
+            for cid in expired:
+                await stop_guild_workers(cid)
+                bot_state.guild_timers[cid]["status"] = "completed"
+                bot_state.guild_timers[cid]["stopped_at"] = now
+                bot_state.log(f"[TIMER] Guild {cid} timer expired — moved to completed", "success")
+            if expired:
+                save_guild_timers(bot_state.guild_timers)
+        except Exception as e:
+            bot_state.log(f"[TIMER] Checker error: {e}", "error")
+def load_bio_prefix() -> str:
+    try:
+        if os.path.exists(BIO_PREFIX_FILE):
+            with open(BIO_PREFIX_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return str(d.get("prefix", ""))
+    except Exception:
+        pass
+    return ""
+
+
+def save_bio_prefix(prefix: str):
+    try:
+        tmp = BIO_PREFIX_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"prefix": prefix}, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, BIO_PREFIX_FILE)
+    except Exception:
+        pass
+
+
+
+def save_guild_timers(timers: dict):
+    try:
+        tmp = os.path.join(CURRENT_DIR, "guild_timers.json") + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(timers, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, os.path.join(CURRENT_DIR, "guild_timers.json"))
+    except Exception:
+        pass
 
 
 def load_all_team_files() -> list:
@@ -1058,6 +1248,90 @@ async def aes_encrypt(payload: bytes, key: Any, iv: Any) -> bytes:
 def encrypt_aes(hex_data: str) -> str:
     cipher = AES.new(AES_KEY, AES.MODE_CBC, AES_IV)
     return cipher.encrypt(pad(bytes.fromhex(hex_data), AES.block_size)).hex()
+
+
+def encrypt_api(hex_data: str) -> str:
+    return encrypt_aes(hex_data)
+
+
+# ==================== BIO UPDATE (PROTOBUF) ====================
+def bio_enc_var(input_number: int) -> bytes:
+    encoded_bytes = bytearray()
+    while input_number > 127:
+        encoded_bytes.append((input_number & 127) | 128)
+        input_number >>= 7
+    encoded_bytes.append(input_number)
+    return bytes(encoded_bytes)
+
+
+def bio_enc_proto(field_map: dict) -> bytes:
+    protobuf_bytes = b""
+    for field_number, field_value in field_map.items():
+        if isinstance(field_value, int):
+            protobuf_bytes += bio_enc_var((field_number << 3) | 0) + bio_enc_var(field_value)
+        elif isinstance(field_value, str):
+            value_bytes = field_value.encode("utf-8")
+            protobuf_bytes += bio_enc_var((field_number << 3) | 2) + bio_enc_var(len(value_bytes)) + value_bytes
+        elif isinstance(field_value, bytes):
+            protobuf_bytes += bio_enc_var((field_number << 3) | 2) + bio_enc_var(len(field_value)) + field_value
+        else:
+            raise TypeError(f"Unsupported field type at field {field_number}: {type(field_value).__name__}")
+    return protobuf_bytes
+
+
+def bio_enc_data(field_map: dict) -> bytes:
+    raw_protobuf = bio_enc_proto(field_map)
+    aes_cipher = AES.new(AES_KEY, AES.MODE_CBC, AES_IV)
+    return aes_cipher.encrypt(pad(raw_protobuf, AES.block_size))
+
+
+def bio_build_payload(bio: str) -> dict:
+    return {
+        2: 1,
+        5: "",
+        6: "",
+        8: bio,
+        11: "",
+        12: "",
+        16: "",
+    }
+
+
+def bio_headers(jwt: str, body_length: int) -> dict:
+    return {
+        "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
+        "Accept": "*/*",
+        "Accept-Encoding": "deflate, gzip",
+        "X-GA-SV": "1794472840",
+        "Authorization": f"Bearer {jwt}",
+        "X-GA": "v1 1",
+        "ReleaseVersion": "OB55",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Unity-Version": "2018.4.12f1",
+        "Content-Length": str(body_length),
+    }
+
+
+BIO_URL = "https://clientbp.freefireind.in/UpdateSocialBasicInfo"
+
+
+async def update_bio(token: str, user_bio: str) -> dict:
+    if not token or not user_bio:
+        return {"ok": False, "error": "Both token and bio are required"}
+
+    try:
+        import httpx
+        payload = bio_build_payload(user_bio)
+        encrypted_body = bio_enc_data(payload)
+        headers = bio_headers(token, len(encrypted_body))
+
+        async with httpx.AsyncClient(verify=False, timeout=30.0) as client:
+            resp = await client.post(BIO_URL, headers=headers, content=encrypted_body)
+            if resp.status_code == 200:
+                return {"ok": True, "message": "Bio updated successfully"}
+            return {"ok": False, "error": f"Request failed: {resp.status_code}\n{resp.text[:500]}"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 def create_packet(Pk: str, N: str, K: bytes, V: bytes) -> bytes:
@@ -2208,7 +2482,7 @@ async def account_loop_guest(uid: str, password: str, region_override: Optional[
 
 
 # ==================== FOUR-ACCOUNT SQUAD CREATION ====================
-async def create_four_accounts(region: str, clan_id: str, count: int = 4, password_prefix: str = "HARDIK", owner_username: Optional[str] = None):
+async def create_four_accounts(region: str, clan_id: str, count: int = 4, password_prefix: str = "HARDIK", owner_username: Optional[str] = None, bio_prefix: str = "", guest_prefix: str = "HARDIK", timer_minutes: int = 0):
     bot_state.creating = True
     bot_state.create_progress = []
     bot_state.create_meta = {
@@ -2250,7 +2524,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             lambda: AccountGenerator.generate_batch(
                 count=count,
                 region=region,
-                prefix="HARDIK",
+                prefix=guest_prefix,
                 active_mode=True,
                 callback=_prog
             )
@@ -2284,6 +2558,22 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         ]
         gid = save_team_file(clan_id, region, team_accounts)
         _prog(f"[TEAM SAVED] Created Group {gid} ({len(accounts)} bots)")
+
+        # Store guild timer if requested
+        if timer_minutes and int(timer_minutes) > 0:
+            bot_state.guild_timers[str(clan_id)] = {
+                "clan_id": str(clan_id),
+                "group_id": gid,
+                "region": region,
+                "count": count,
+                "started_at": time.time(),
+                "duration_minutes": int(timer_minutes),
+                "status": "running",
+                "bio_prefix": bio_prefix or "",
+                "guest_prefix": guest_prefix or "HARDIK",
+            }
+            save_guild_timers(bot_state.guild_timers)
+            _prog(f"[TIMER] Guild {clan_id} timer set for {timer_minutes} minutes")
 
         # Pre-seed session cache with active tokens and real session keys (only when JWT exists)
         for a in accounts:
@@ -2336,6 +2626,31 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             if entry.get("access_token"):
                 cache_set(uid_s, entry)
                 br_engine.cache_set(uid_s, entry)
+
+        # Apply saved bio prefix to all generated accounts (before guild join / worker launch)
+        bio_prefix = load_bio_prefix()
+        if bio_prefix:
+            _prog(f"[BIO] Applying bio prefix '{bio_prefix}' to {len(accounts)} accounts...")
+
+            async def _apply_bio_to_account(acc):
+                uid_s = str(acc["uid"])
+                tok_val = acc.get("jwt_token") or acc.get("token")
+                if not tok_val:
+                    return
+                try:
+                    res = await update_bio(tok_val, bio_prefix)
+                    if res.get("ok"):
+                        _prog(f"   [BIO OK] {uid_s}: bio set")
+                    else:
+                        _prog(f"   [BIO ERR] {uid_s}: {res.get('error', 'unknown')}")
+                except Exception as e:
+                    _prog(f"   [BIO EXC] {uid_s}: {e}")
+
+            # Run bio updates concurrently (non-blocking for worker launch)
+            bio_tasks = [asyncio.create_task(_apply_bio_to_account(a)) for a in accounts]
+            if bio_tasks:
+                await asyncio.gather(*bio_tasks, return_exceptions=True)
+            _prog(f"[BIO] Bio prefix application complete.")
 
         # Launch workers for each bot
         _prog(f"[LAUNCH] Launching {len(accounts)} BR Glory bot workers into lobby...")
@@ -2527,6 +2842,11 @@ async def api_stats(request):
         "create_progress": bot_state.create_progress[-30:],
         "team_size": sum(len(ts["peers"]) for ts in _team_states.values()),
         "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES,
+        "today": {
+            "launched": bot_state.launches_today,
+            "completed": bot_state.matches_completed_today,
+            "matches_started": bot_state.matches_started_today,
+        },
         "clans": clan_summaries,
     }
     return aiohttp.web.Response(
@@ -3850,19 +4170,33 @@ async def api_v1_launch(request):
         )
     count = max(1, min(4, int(body.get("count", 4) or 4)))
     region = str(body.get("region", "BD") or "BD").upper()
+    # If API request doesn't provide these, fall back to saved defaults
+    saved_bio = load_bio_prefix()
+    bio_prefix = str(body.get("bio_prefix") or "").strip() or saved_bio
+    guest_prefix = str(body.get("guest_prefix") or "").strip() or "HARDIK"
+    timer_minutes = int(body.get("timer_minutes") or 0)
+    if timer_minutes < 0:
+        timer_minutes = 0
     if bot_state.creating:
         return aiohttp.web.json_response(
             {"ok": False, "error": "Another launch is already in progress"},
             status=409,
         )
-    asyncio.create_task(create_four_accounts(region, guild_id, count, "HARDIK"))
-    return aiohttp.web.json_response({
+    response_data = {
         "ok": True,
         "message": f"Launching {count} bots for guild {guild_id}",
         "guild_id": guild_id,
         "count": count,
         "region": region,
-    })
+        "bio_prefix": bio_prefix,
+        "guest_prefix": guest_prefix,
+        "timer_minutes": timer_minutes,
+    }
+    asyncio.create_task(create_four_accounts(region, guild_id, count, "HARDIK", None, bio_prefix, guest_prefix, timer_minutes))
+    bot_state.record_launch(guild_id, count, region)
+    launch_source = str(request.headers.get("X-Launch-Source", "api")).lower()
+    bot_state.record_launch_request(guild_id, count, region, response_data, launch_source)
+    return aiohttp.web.json_response(response_data)
 
 
 async def api_v1_info(request):
@@ -3883,20 +4217,50 @@ async def api_v1_info(request):
 # ==================== VERSIONED API & DOCUMENTATION ====================
 API_V1_ROUTES = [
     ("POST", "/launch", api_v1_launch, "Launch a guild; guild_id or clan_id is required"),
-    ("GET", "/info", api_v1_info, "Read API-owner credits, guilds, teams, and runtime info"),
+    ("GET", "/info", api_v1_info, "Read teams and runtime info"),
 ]
 
 
 async def api_v1_docs(request):
+    route_docs = []
+    for method, path, _handler, summary in API_V1_ROUTES:
+        item = {
+            "method": method,
+            "path": f"/api/v1{path}",
+            "summary": summary,
+            "request": None,
+            "response": {"ok": True},
+        }
+        if path == "/launch":
+            item["request"] = {
+                "guild_id": "3057503429",
+                "count": 4,
+                "region": "IND",
+            }
+            item["response"] = {
+                "ok": True,
+                "message": "Launching 4 bots for guild 3057503429",
+                "guild_id": "3057503429",
+                "count": 4,
+                "region": "IND",
+            }
+        elif path == "/info":
+            item["response"] = {
+                "ok": True,
+                "guilds": [],
+                "teams": [],
+                "today": {
+                    "launched": 0,
+                    "completed": 0,
+                },
+            }
+        route_docs.append(item)
     return aiohttp.web.json_response({
-        "name": "JXE Glory API",
+        "name": "Hardik Glory API",
         "version": "1",
         "base_url": "/api/v1",
         "authentication": None,
-        "routes": [
-            {"method": method, "path": f"/api/v1{path}", "summary": summary}
-            for method, path, _handler, summary in API_V1_ROUTES
-        ],
+        "routes": route_docs,
     })
 
 
@@ -3912,14 +4276,90 @@ async def serve_api_docs(request):
     )
 
 
+async def api_success_logs(request):
+    history = [{**entry, "kind": "request"} for entry in bot_state.launch_requests[-500:]]
+    requests = [{**entry, "kind": "request"} for entry in bot_state.request_logs[-400:]]
+    guilds = {str(row.get("guild_id")) for row in history if row.get("guild_id")}
+    return aiohttp.web.json_response({
+        "ok": True,
+        "history": history,
+        "success": history,
+        "requests": requests,
+        "total": len(history),
+        "unique_guilds": len(guilds),
+        "web_launches": sum(row.get("source") == "web" for row in history),
+        "api_launches": sum(row.get("source") == "api" for row in history),
+    })
+
+
+# ==================== BIO PREFIX API ====================
+async def api_bio_prefix_get(request):
+    return aiohttp.web.json_response({
+        "ok": True,
+        "prefix": load_bio_prefix(),
+    })
+
+
+async def api_bio_prefix_set(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    prefix = str(body.get("prefix", "")).strip()
+    if len(prefix) > 100:
+        return aiohttp.web.json_response({"ok": False, "error": "Bio prefix too long (max 100 chars)"}, status=400)
+    save_bio_prefix(prefix)
+    return aiohttp.web.json_response({
+        "ok": True,
+        "prefix": prefix,
+        "message": "Bio prefix saved. Will be applied to newly generated accounts.",
+    })
+
+
+async def api_guild_timers(request):
+    """Get all guild timers (running + completed)."""
+    return aiohttp.web.json_response({
+        "ok": True,
+        "timers": bot_state.guild_timers,
+    })
+
+
+async def api_guild_stop(request):
+    """Manually stop a guild by clan_id."""
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    clan_id = str(body.get("clan_id") or "").strip()
+    if not clan_id:
+        return aiohttp.web.json_response({"ok": False, "error": "clan_id required"}, status=400)
+    ok = await stop_guild_workers(clan_id)
+    if clan_id in bot_state.guild_timers:
+        bot_state.guild_timers[clan_id]["status"] = "completed"
+        bot_state.guild_timers[clan_id]["stopped_at"] = time.time()
+        save_guild_timers(bot_state.guild_timers)
+    return aiohttp.web.json_response({"ok": ok, "clan_id": clan_id})
+
+
 @aiohttp.web.middleware
-async def api_key_middleware(request, handler):
-    return await handler(request)
+async def api_request_middleware(request, handler):
+    started = time.perf_counter()
+    response = await handler(request)
+    if request.path.startswith("/api/") and request.path != "/api/logs/success":
+        source = "api" if request.path.startswith("/api/v1/") else "web"
+        bot_state.record_request(
+            request.method,
+            request.path,
+            source,
+            response.status,
+            int((time.perf_counter() - started) * 1000),
+        )
+    return response
 
 
 # ==================== WEB APPLICATION INITIALIZATION ====================
 def create_web_app() -> aiohttp.web.Application:
-    app = aiohttp.web.Application()
+    app = aiohttp.web.Application(middlewares=[api_request_middleware])
 
     # Route mappings
     app.router.add_get("/", serve_login)
@@ -3937,7 +4377,16 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_get("/api/stats", api_stats)
     app.router.add_get("/api/state", api_state)
     app.router.add_get("/api/progress", api_progress)
+    app.router.add_get("/api/logs/success", api_success_logs)
     app.router.add_post("/api/logs/clear", api_logs_clear)
+
+    # Bio prefix APIs
+    app.router.add_get("/api/bio/prefix", api_bio_prefix_get)
+    app.router.add_post("/api/bio/prefix", api_bio_prefix_set)
+
+    # Guild timer APIs
+    app.router.add_get("/api/guild/timers", api_guild_timers)
+    app.router.add_post("/api/guild/stop", api_guild_stop)
 
     # Account and Squad APIs
     app.router.add_post("/api/create_team", api_create_team)
@@ -3979,6 +4428,9 @@ async def main():
     await runner.setup()
     site = aiohttp.web.TCPSite(runner, WEB_HOST, WEB_PORT)
     await site.start()
+
+    # Start guild timer background checker
+    asyncio.create_task(check_guild_timers())
 
     print_success(f"SG BR Rank Glory Web Server Online -> http://localhost:{WEB_PORT}")
     print_info(f"User Portal      : http://localhost:{WEB_PORT}/")

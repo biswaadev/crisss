@@ -3,26 +3,26 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#110e1b">
-<title>JXE GLORY — Panel</title>
+<meta name="theme-color" content="#0b1117">
+<title>HARDIK GLORY — Control Center</title>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css">
 <style>
 @import url("https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&display=swap");
 
 :root{
-  --bg:#110e1b; --s1:#1a1628; --s2:#221d34; --s3:#2c2642;
-  --ln:rgba(214,205,255,.11); --ln2:rgba(214,205,255,.2);
-  --tx:#f3f0fb; --dim:#b3acc9; --mut:#7e7798;
-  --fire:#ff8a3d; --fire2:#ffb36b; --ice:#6fe3ff; --ok:#7ef0b1; --warn:#ffd166; --err:#ff6b7f;
-  --r-s:8px; --r-m:14px; --r-l:22px;
-  --rail:76px; --head:'Bricolage Grotesque',Inter,sans-serif; --mono:'JetBrains Mono',ui-monospace,monospace;
+  --bg:#0b1117; --s1:#111a23; --s2:#17232e; --s3:#1e2e3a;
+  --ln:rgba(190,211,223,.12); --ln2:rgba(190,211,223,.22);
+  --tx:#e8f0f4; --dim:#a7b8c2; --mut:#71838e;
+  --fire:#79aef2; --fire2:#a6c9fa; --ice:#73d1c0; --ok:#79d5a2; --warn:#d8b96b; --err:#e78d9a;
+  --r-s:7px; --r-m:11px; --r-l:16px;
+  --rail:76px; --head:Inter,system-ui,sans-serif; --mono:'JetBrains Mono',ui-monospace,monospace;
 }
 *{box-sizing:border-box;margin:0;padding:0;font-family:Inter,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
 html{color-scheme:dark;scroll-behavior:smooth}
 body{min-height:100vh;background:var(--bg);color:var(--tx);font-size:14px;line-height:1.45;overflow-x:hidden;
-  background-image:radial-gradient(60rem 30rem at 85% -10%,rgba(255,138,61,.12),transparent 60%),radial-gradient(50rem 30rem at -10% 100%,rgba(111,227,255,.08),transparent 60%);
-  background-attachment:fixed;padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+  background-image:linear-gradient(rgba(140,176,198,.025) 1px,transparent 1px),linear-gradient(90deg,rgba(140,176,198,.025) 1px,transparent 1px);
+  background-size:32px 32px;background-attachment:fixed;padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ice);outline-offset:2px}
 button:disabled{opacity:.5;cursor:not-allowed}
@@ -31,17 +31,18 @@ button:disabled{opacity:.5;cursor:not-allowed}
 /* ---------- Topbar ---------- */
 .topbar{position:sticky;top:0;z-index:300;display:flex;align-items:center;justify-content:space-between;gap:10px;
   padding:10px max(14px,env(safe-area-inset-right)) 10px max(14px,env(safe-area-inset-left));
-  background:rgba(17,14,27,.82);backdrop-filter:blur(14px);border-bottom:1px solid var(--ln)}
+  background:rgba(11,17,23,.94);backdrop-filter:blur(14px);border-bottom:1px solid var(--ln)}
 .tb-left,.tb-right{display:flex;align-items:center;gap:10px;min-width:0}
 .tb-logo{width:38px;height:38px;border-radius:11px;overflow:hidden;flex:none;background:var(--s2);border:1px solid var(--ln2)}
 .tb-logo img{width:100%;height:100%;object-fit:cover;display:block}
-.tb-brand{font:800 17px/1 var(--head);letter-spacing:-.2px;white-space:nowrap}
+ .tb-brand{font:800 17px/1 var(--head);letter-spacing:.02em;white-space:nowrap}
 .tb-brand span{color:var(--fire)}
 .tb-pill{display:inline-flex;align-items:center;gap:7px;padding:7px 12px;border-radius:99px;background:var(--s1);border:1px solid var(--ln);font-size:12px;font-weight:600;white-space:nowrap}
 .tb-pill i{color:var(--fire)}
-.pro-badge{background:linear-gradient(120deg,rgba(255,138,61,.2),rgba(111,227,255,.12));border-color:rgba(255,138,61,.4);color:var(--fire2);padding:6px 10px}
+.pro-badge{background:rgba(121,174,242,.1);border-color:rgba(121,174,242,.28);color:var(--fire2);padding:6px 10px}
 .pro-badge span{font-weight:800;letter-spacing:.06em;font-size:11px}
 .tb-avatar{width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,var(--fire),#ff5d73);color:#1b0d05;font-weight:800;display:grid;place-items:center;flex:none}
+.system-pulse{display:inline-flex;align-items:center;gap:8px;padding:7px 11px;border:1px solid rgba(126,240,177,.22);border-radius:99px;background:rgba(126,240,177,.08);color:var(--ok);font-size:11px;font-weight:800;letter-spacing:.04em}.system-pulse i{width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 0 4px rgba(126,240,177,.1);animation:pulse 1.8s infinite}.system-time{color:var(--mut);font:700 10px var(--mono);letter-spacing:0}.system-pulse .system-time{margin-left:3px}@keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
 .avatar-menu{position:fixed;top:60px;right:14px;z-index:400;display:none;min-width:200px;padding:6px;border-radius:var(--r-m);background:var(--s2);border:1px solid var(--ln2);box-shadow:0 24px 60px rgba(0,0,0,.6)}
 .avatar-menu.active{display:block}
 .avatar-menu>div{padding:8px 12px;font-size:12px;color:var(--mut)}
@@ -56,11 +57,52 @@ button:disabled{opacity:.5;cursor:not-allowed}
 
 /* ---------- Navigasi: bottom pill (mobile) / side rail (desktop) ---------- */
 .nav{position:fixed;z-index:250;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));display:flex;gap:4px;padding:6px;
-  border-radius:24px;background:rgba(34,29,52,.92);backdrop-filter:blur(16px);border:1px solid var(--ln2);box-shadow:0 18px 40px rgba(0,0,0,.5)}
+  border-radius:16px;background:rgba(17,26,35,.97);backdrop-filter:blur(16px);border:1px solid var(--ln2);box-shadow:0 18px 40px rgba(0,0,0,.35)}
 .nav-btn{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:9px 4px;border-radius:18px;font-size:10.5px;font-weight:600;color:var(--mut);transition:.2s;text-decoration:none}
 .nav-btn i{font-size:17px}
 .nav-btn:hover{color:var(--tx)}
-.nav-btn.active{background:var(--fire);color:#1b0d05}
+.nav-btn.active{background:var(--fire);color:#071018}
+.guild-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.guild-tab{padding:9px 14px;border-radius:11px;background:var(--s2);border:1px solid var(--ln2);color:var(--dim);font-size:12px;font-weight:700}
+.guild-tab.active{background:var(--fire);border-color:var(--fire);color:#071018}
+.guild-count{margin-left:4px;opacity:.75}
+.guild-directory{display:grid;gap:10px}
+.guild-directory-card{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:16px;border-radius:16px;background:var(--s1);border:1px solid var(--ln);cursor:pointer;transition:.18s}
+.guild-directory-card:hover{border-color:var(--fire);transform:translateY(-2px)}
+.guild-directory-card .g-name{font:800 17px var(--head);overflow-wrap:anywhere}
+.guild-directory-card .g-meta{color:var(--mut);font-size:12px;margin-top:4px}
+.guild-directory-card .g-right{text-align:right;white-space:nowrap}
+.guild-status{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:99px;font-size:11px;font-weight:800;color:var(--ok);background:rgba(126,240,177,.12);border:1px solid rgba(126,240,177,.28)}
+.guild-status.done{color:var(--mut);background:rgba(126,120,160,.12);border-color:var(--ln2)}
+.guild-status i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.guild-detail-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.guild-detail-head h3{font:800 18px var(--head)}
+.guild-back{padding:8px 12px;border-radius:10px;background:var(--s2);border:1px solid var(--ln2);font-size:12px;font-weight:700}
+.guild-detail-only>.card-head,.guild-detail-only>.guild-tabs{display:none}
+#guild-directory[hidden],#guild-detail-view[hidden]{display:none!important}
+.guild-detail-only #guild-directory{display:none!important}
+.guild-detail-only #guild-detail-view{display:block!important}
+body.guild-focus{padding:0}
+body.guild-focus .topbar,body.guild-focus .nav{display:none}
+body.guild-focus .shell{width:100%;max-width:1200px;padding:0}
+body.guild-focus #page-guilds{min-height:100vh}
+body.guild-focus #page-guilds>.card{min-height:100vh;margin:0;border:0;border-radius:0;padding:24px}
+.overview-hero{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;padding:4px 0 20px;border-bottom:1px solid var(--ln);margin-bottom:18px}.overview-eyebrow{color:var(--fire2);font-size:10px;font-weight:800;letter-spacing:.14em;text-transform:uppercase}.overview-hero h2{font:800 clamp(24px,4vw,32px)/1.1 var(--head);letter-spacing:-.7px;margin-top:5px}.overview-hero p{color:var(--mut);font-size:12px;margin-top:7px}.overview-stamp{display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:11px;background:var(--bg);border:1px solid var(--ln);color:var(--dim);font-size:11px;white-space:nowrap}.overview-stamp i{color:var(--ice)}
+.analytics-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:16px}
+.analytics-stat{position:relative;overflow:hidden;padding:16px;border-radius:15px;background:var(--bg);border:1px solid var(--ln)}.analytics-stat:after{content:"";position:absolute;inset:auto 0 0;height:3px;background:linear-gradient(90deg,var(--fire),transparent)}.analytics-stat:nth-child(2):after{background:linear-gradient(90deg,var(--ok),transparent)}
+.analytics-stat .k{font-size:12px;color:var(--mut)}.analytics-stat .v{font:800 30px/1.1 var(--head);margin-top:7px}.analytics-stat .v.green{color:var(--ok)}.analytics-stat .v.cyan{color:var(--ice)}.analytics-stat .s{font-size:11px;color:var(--mut);margin-top:5px}
+.today-chart{padding:16px;border-radius:15px;background:var(--bg);border:1px solid var(--ln)}
+.today-chart-head{display:flex;justify-content:space-between;gap:10px;color:var(--dim);font-size:12px;margin-bottom:16px}.today-chart-head span:last-child{color:var(--mut);font-size:11px}
+.chart-legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:13px;color:var(--mut);font-size:11px}.chart-legend span{display:inline-flex;align-items:center;gap:6px}.chart-legend i{width:7px;height:7px;border-radius:50%;background:var(--fire)}.chart-legend span:nth-child(2) i{background:var(--ok)}
+.chart-bars{height:190px;display:flex;align-items:end;justify-content:center;gap:clamp(24px,8vw,90px);padding:0 12px}
+.chart-bar{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:end;gap:7px;min-width:54px}.bar-value{font-weight:800;font-size:13px}.bar-track{height:135px;width:38px;border-radius:12px 12px 5px 5px;background:var(--s2);display:flex;align-items:end;overflow:hidden}.bar-track i{display:block;width:100%;height:0;border-radius:inherit;background:linear-gradient(180deg,var(--fire2),var(--fire));transition:height .45s}.chart-bar:nth-child(2) .bar-track i{background:linear-gradient(180deg,var(--ok),#2fb67a)}.bar-label{font-size:11px;color:var(--mut)}
+.log-response{display:block;margin-top:6px;padding:7px;border-radius:7px;background:rgba(0,0,0,.2);color:var(--dim);font:10px/1.4 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.history-summary{display:flex;justify-content:space-between;gap:16px;align-items:center;margin:-4px 0 16px;color:var(--dim);font-size:13px}.history-summary b{color:var(--tx)}.history-summary span{color:var(--mut)}.history-counts{display:flex;gap:14px;flex-wrap:wrap;font-size:12px}.history-counts b{color:var(--fire)}
+.history-filters{display:flex;justify-content:flex-end;gap:8px;margin-bottom:12px}.history-filters input,.history-filters button{height:36px;border:1px solid var(--ln2);border-radius:9px;background:var(--s2);color:var(--dim);padding:0 11px;font:600 12px Inter,system-ui,sans-serif}.history-filters button{cursor:pointer}.history-filters button:hover{border-color:var(--fire);color:var(--fire)}
+.history-table-wrap{overflow-x:auto;border:1px solid var(--ln);border-radius:12px}.history-table{width:100%;border-collapse:collapse;min-width:720px;font-size:12px}.history-table th{padding:11px 12px;text-align:left;color:var(--mut);background:var(--s2);font-size:11px;font-weight:700}.history-table td{padding:13px 12px;border-top:1px solid var(--ln);color:var(--dim);vertical-align:top}.history-table td:first-child{white-space:nowrap;color:var(--mut)}.history-table .launch-type{font-weight:800;color:var(--tx)}.history-table .guild-id{font-family:var(--mono);color:var(--ice)}.history-table .result{color:var(--ok);font-weight:700;white-space:nowrap}.history-table .details{color:var(--mut)}
+.docs-hero{padding:16px;border:1px solid var(--ln);border-radius:14px;background:var(--bg);margin-bottom:14px}.docs-hero h3{font:800 18px var(--head);margin-bottom:5px}.docs-hero p{color:var(--dim);font-size:12px}.docs-route{display:grid;grid-template-columns:82px 1fr;gap:13px;padding:15px;border:1px solid var(--ln);border-radius:13px;background:var(--bg);margin-bottom:10px}.docs-method{align-self:start;text-align:center;padding:6px 8px;border-radius:8px;font:800 11px var(--mono);color:var(--ok);background:rgba(126,240,177,.12);border:1px solid rgba(126,240,177,.25)}.docs-method.post{color:var(--fire);background:rgba(255,138,61,.12);border-color:rgba(255,138,61,.25)}.docs-path{font:800 13px var(--mono);color:var(--tx)}.docs-summary{color:var(--mut);font-size:12px;margin-top:4px}.docs-label{display:block;margin-top:11px;color:var(--mut);font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.08em}.docs-curl,.docs-json{display:block;margin-top:7px;padding:9px;border-radius:8px;background:#0d0b14;color:var(--dim);font:10px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:640px){.analytics-grid{grid-template-columns:1fr}.chart-bars{gap:30px}.history-summary{display:block}.history-counts{margin-top:10px}}
+@media(max-width:640px){.overview-hero{display:block}.overview-stamp{display:inline-flex;margin-top:14px}}
 @media(min-width:900px){
   body{padding:0 0 40px var(--rail)}
   .nav{left:12px;right:auto;top:76px;bottom:auto;width:calc(var(--rail) - 24px);flex-direction:column;border-radius:22px;padding:8px}
@@ -70,8 +112,9 @@ button:disabled{opacity:.5;cursor:not-allowed}
 
 /* ---------- Panel umum ---------- */
 .card,.buy-banner{background:var(--s1);border:1px solid var(--ln);border-radius:var(--r-l);padding:20px;margin-bottom:16px}
+.card{box-shadow:0 16px 44px rgba(0,0,0,.12);transition:border-color .2s,box-shadow .2s}.card:hover{border-color:rgba(214,205,255,.18);box-shadow:0 20px 56px rgba(0,0,0,.18)}
 .card-head{display:flex;align-items:center;gap:12px;margin-bottom:16px}
-.card-ic{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:rgba(255,138,61,.14);color:var(--fire);font-size:14px;flex:none}
+.card-ic{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;background:rgba(121,174,242,.12);color:var(--fire);font-size:14px;flex:none}
 .card-title{font:800 18px/1.1 var(--head);letter-spacing:-.2px}
 .buy-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;padding:14px 18px;
   background:linear-gradient(110deg,rgba(255,138,61,.18),rgba(255,138,61,.04) 60%),var(--s1);border-color:rgba(255,138,61,.35);transition:.2s}
@@ -323,10 +366,10 @@ button:disabled{opacity:.5;cursor:not-allowed}
 <div class="topbar">
     <div class="tb-left">
         <div class="tb-logo"><img src="../assets/guild-emblem.png?v=3" alt=""></div>
-        <div class="tb-brand">JXE<span> GLORY</span></div>
-        <div class="tb-pill pro-badge" aria-label="PRO badge"><i class="fa-solid fa-crown pro-mark" aria-hidden="true"></i><span>PRO</span></div>
+        <div class="tb-brand">HARDIK<span> GLORY</span></div>
+        <div class="tb-pill pro-badge" aria-label="Control center"><i class="fa-solid fa-shield-halved pro-mark" aria-hidden="true"></i><span>CONTROL</span></div>
     </div>
-    <div class="tb-right"><a class="btn small" href="/api-docs"><i class="fa-solid fa-code"></i>API Docs</a></div>
+    <div class="tb-right"><div class="system-pulse"><i></i><span>LIVE</span><span class="system-time" id="header-clock">--:--:--</span></div></div>
 </div>
 
 <div class="shell">
@@ -334,72 +377,137 @@ button:disabled{opacity:.5;cursor:not-allowed}
     <!-- HOME -->
     <div class="tab-page active" id="page-home">
         <div class="card">
-            <div class="card-head"><div class="card-ic"><i class="fa-solid fa-bolt"></i></div><div class="card-title">Launch New Guild</div></div>
-            <div class="launch-steps" aria-label="Guild launch steps"><div class="launch-step current"><span>01</span><b>Guild details</b></div><i class="step-line"></i><div class="launch-step"><span>02</span><b>Bot setup</b></div><i class="step-line"></i><div class="launch-step"><span>03</span><b>Launch</b></div></div>
-            <div class="launch-caption"><i class="fa-solid fa-sparkles"></i><span>Choose your region, enter the clan ID, then set your bot count.</span></div>
-
-            <div class="form-grid-3">
-                <div class="field"><label><i class="fa-solid fa-earth-asia"></i>Region</label>
-                    <select id="g-region">
-                        <option value="BD">BD - Bangladesh</option>
-                        <option value="IND">IND - India</option>
-                        <option value="ID">ID - Indonesia</option>
-                        <option value="ME">ME - Middle East</option>
-                        <option value="PK">PK - Pakistan</option>
-                        <option value="VN">VN - Vietnam</option>
-                        <option value="TH">TH - Thailand</option>
-                        <option value="BR">BR - Brazil</option>
-                        <option value="NA">NA - North America</option>
-                    </select></div>
-                <div class="field"><label><i class="fa-solid fa-users"></i>Clan ID</label>
-                    <input id="g-clan" type="text" placeholder="Enter guild ID (e.g. 3101807266)" inputmode="numeric"></div>
-                <div class="field"><label><i class="fa-solid fa-robot"></i>Squad Size</label>
-                    <select id="g-count">
-                        <option value="1">1 Bot</option>
-                        <option value="2">2 Bots</option>
-                        <option value="3">3 Bots</option>
-                        <option value="4" selected>4 Bots (Full Squad)</option>
-                    </select></div>
+            <div class="overview-hero">
+                <div><div class="overview-eyebrow">Operations center</div><h2>Guild command center</h2><p>Launch activity, squad progress, and glory operations at a glance.</p></div>
+                <div class="overview-stamp"><i class="fa-solid fa-shield-halved"></i><span>System online</span></div>
             </div>
-
-            <div class="launch-footer">
-                <div class="lf-note"><i class="fa-solid fa-shield-halved"></i><span>Public launch endpoint.</span></div>
-                <div class="lf-cost">Public launch</div>
+            <div class="card-head"><div class="card-ic"><i class="fa-solid fa-chart-line"></i></div><div class="card-title">Today Overview</div></div>
+            <div class="analytics-grid">
+                <div class="analytics-stat"><div class="k">Guild launches</div><div class="v" id="today-launches">0</div><div class="s">Today</div></div>
+                <div class="analytics-stat"><div class="k">Matches completed</div><div class="v green" id="today-completed">0</div><div class="s">Today</div></div>
             </div>
+            <div class="today-chart">
+                <div class="today-chart-head"><span>Launch vs completion activity</span><span id="today-updated">Waiting for data</span></div>
+                <div class="chart-bars">
+                    <div class="chart-bar"><div class="bar-value" id="bar-launches">0</div><div class="bar-track"><i id="bar-launches-fill"></i></div><div class="bar-label">Launched</div></div>
+                    <div class="chart-bar"><div class="bar-value" id="bar-completed">0</div><div class="bar-track"><i id="bar-completed-fill"></i></div><div class="bar-label">Completed</div></div>
+                </div>
+                <div class="chart-legend"><span><i></i>Guilds launched</span><span><i></i>Matches completed</span></div>
+            </div>
+        </div>
+    </div>
 
-            <button class="launch-btn" id="launch-btn" onclick="launchGroup()">
-                <i class="fa-solid fa-bolt"></i><span id="launch-text">Launch Guild</span>
-            </button>
+    <!-- GUILDS -->
+    <div class="tab-page" id="page-guilds">
+        <div class="card">
+            <div class="card-head"><div class="card-ic"><i class="fa-solid fa-shield-halved"></i></div>
+                <div class="card-title">Guilds</div></div>
+            <div class="guild-tabs">
+                <button class="guild-tab active" data-guild-mode="running" onclick="setGuildMode('running',this)">Running <span class="guild-count" id="running-count">0</span></button>
+                <button class="guild-tab" data-guild-mode="completed" onclick="setGuildMode('completed',this)">Completed <span class="guild-count" id="completed-count">0</span></button>
+            </div>
+            <!-- Quick Launch Widget -->
+            <div class="card" style="margin-top:14px;border:1px solid var(--ln2)">
+                <div class="card-head" style="background:transparent;border:none;padding:12px 16px;margin-bottom:0"><div class="card-title" style="font-size:15px">Quick Launch</div></div>
+                <div class="form-grid-2" style="margin-bottom:12px">
+                    <div class="field"><label><i class="fa-solid fa-hashtag"></i> Guild ID</label><input id="gq-clan" type="text" placeholder="e.g. 324239841414" inputmode="numeric"></div>
+                    <div class="field"><label><i class="fa-solid fa-earth-asia"></i> Region</label>
+                        <select id="gq-region">
+                            <option value="IND">IND - India</option>
+                            <option value="BD">BD - Bangladesh</option>
+                            <option value="ID">ID - Indonesia</option>
+                            <option value="ME">ME - Middle East</option>
+                            <option value="PK">PK - Pakistan</option>
+                            <option value="VN">VN - Vietnam</option>
+                            <option value="TH">TH - Thailand</option>
+                            <option value="BR">BR - Brazil</option>
+                            <option value="NA">NA - North America</option>
+                        </select>
+                    </div>
+                </div>
+                <div style="display:flex;gap:10px">
+                    <button class="launch-btn" id="gq-launch-btn" style="flex:1" onclick="quickLaunchGuild()"><i class="fa-solid fa-bolt"></i><span>Launch Guild</span></button>
+                    <button class="launch-btn" id="gq-clear-btn" style="flex:1" onclick="clearQuickLaunch()"><i class="fa-solid fa-eraser"></i><span>Clear</span></button>
+                </div>
+                <div id="gq-status" style="margin-top:10px;font-size:12px;color:var(--mut)"></div>
+                <div style="margin-top:8px;font-size:11px;color:var(--mut)">Uses saved Bio Prefix, Guest Prefix & Timer from Bio & Timer tab</div>
+            </div>
+            <div id="guild-directory" class="guild-directory">
+                <div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No guilds yet</div><div class="t2">Launch a guild to see it here</div></div>
+            </div>
+            <div id="guild-detail-view" hidden></div>
+        </div>
+    </div>
+
+    <!-- LOGS -->
+    <div class="tab-page" id="page-logs">
+        <div class="card">
+            <div class="card-head"><div class="card-ic"><i class="fa-solid fa-clock-rotate-left"></i></div><div class="card-title">API Request History</div></div>
+            <div class="guild-tabs">
+                <button class="guild-tab active" data-log-mode="history" onclick="setLogMode('history',this)">API Request History</button>
+                <button class="guild-tab" data-log-mode="api" onclick="setLogMode('api',this)">API Requests</button>
+            </div>
+            <div class="history-summary">
+                <div><b id="history-total">0</b> requests · <b id="history-guilds">0</b> unique guilds <span>(all dates)</span></div>
+                <div class="history-counts"><span>Web launch: <b id="history-web">0</b></span><span>API launch: <b id="history-api">0</b></span><span>Total: <b id="history-total-small">0</b></span></div>
+            </div>
+            <div class="history-filters">
+                <input id="history-date" type="date" aria-label="Filter by date" onchange="renderHistory()">
+                <button type="button" onclick="clearHistoryDate()">All dates</button>
+            </div>
+            <div class="history-table-wrap">
+                <table class="history-table">
+                    <thead><tr><th>Date / Time</th><th>Launch</th><th>Guild</th><th>Region</th><th>Details</th><th>Result</th></tr></thead>
+                    <tbody id="history-body"><tr><td colspan="6"><div class="empty-groups"><div class="box"><i class="fa-solid fa-hourglass-start"></i></div><div class="t1">Loading history...</div></div></td></tr></tbody>
+                </table>
+            </div>
+            <div id="api-requests-list" class="logs" hidden></div>
         </div>
 
+        <!-- Bio Settings -->
+        <div class="card" style="margin-top:16px">
+            <div class="card-head"><div class="card-ic"><i class="fa-solid fa-pen"></i></div><div class="card-title">Bio Prefix Settings</div></div>
+            <p style="color:var(--mut);font-size:12px;margin-bottom:12px">Set a bio prefix that will be applied to all newly generated guild accounts (before they join the guild).</p>
+            <div class="form-grid-2">
+                <div class="field"><label><i class="fa-solid fa-tag"></i> Bio Prefix</label><input id="bio-prefix" type="text" placeholder="e.g. HARDIK FAN" maxlength="100"></div>
+            </div>
+            <button class="launch-btn" id="bio-save-btn" style="width:auto;padding:0 24px" onclick="saveBioPrefix()">
+                <i class="fa-solid fa-save"></i><span>Save Bio Prefix</span>
+            </button>
+            <div id="bio-status" style="margin-top:10px;font-size:12px;color:var(--mut)"></div>
+        </div>
+    </div>
+
+    <!-- API DOCS -->
+    <div class="tab-page" id="page-api-docs">
         <div class="card">
-            <div class="groups-head">
-                <div class="gh-l"><div class="card-ic"><i class="fa-solid fa-folder-open"></i></div>
-                    <div class="card-title">My Guilds</div>
-                    <span class="gh-badge" id="groups-count">0</span></div>
-                <div class="gh-r"><span id="last-updated">0s ago</span>
-                    <button type="button" class="ref" onclick="manualRefresh()"><i class="fa-solid fa-rotate"></i>Refresh</button></div>
+            <div class="card-head"><div class="card-ic"><i class="fa-solid fa-code"></i></div><div class="card-title">API Docs</div></div>
+            <div class="docs-hero">
+                <h3>Hardik Glory API</h3>
+                <p>Public JSON API — no login, API key, credit, or separate page required.</p>
             </div>
+            <div id="api-docs-routes"><div class="empty-groups"><div class="box"><i class="fa-solid fa-hourglass-start"></i></div><div class="t1">Loading API routes...</div></div></div>
+        </div>
+    </div>
 
-            <div class="squad-toolbar" id="squad-toolbar" style="display:none">
-                <div class="sq-filters" id="sq-filters">
-                    <button type="button" class="sq-chip active" data-sf="all" onclick="setSquadFilter('all',this)">All</button>
-                    <button type="button" class="sq-chip" data-sf="match" onclick="setSquadFilter('match',this)">In Match</button>
-                    <button type="button" class="sq-chip" data-sf="search" onclick="setSquadFilter('search',this)">Searching</button>
-                    <button type="button" class="sq-chip" data-sf="paused" onclick="setSquadFilter('paused',this)">Paused</button>
-                </div>
-                <div class="sq-tools">
-                    <input class="sq-search" id="sq-search" type="search" placeholder="Search squad / guild..." oninput="applySquadFilter()">
-                    <button type="button" class="sq-mini-btn" id="sq-pause-all" onclick="togglePauseAllUser()"><i class="fa-solid fa-pause"></i><span>Pause All</span></button>
-                </div>
+    <!-- BIO & TIMER -->
+    <div class="tab-page" id="page-bio-timer">
+        <div class="card">
+            <div class="card-head"><div class="card-ic"><i class="fa-solid fa-clock"></i></div><div class="card-title">Bio & Timer Settings</div></div>
+            <div class="form-grid-2">
+                <div class="field"><label><i class="fa-solid fa-tag"></i> Bio Prefix</label><input id="bt-bio-prefix" type="text" placeholder="e.g. HARDIK FAN" maxlength="100"></div>
+                <div class="field"><label><i class="fa-solid fa-robot"></i> Guest Name Prefix</label><input id="bt-guest-prefix" type="text" placeholder="e.g. HARDIK" maxlength="50"></div>
             </div>
+            <div class="field" style="margin-top:12px"><label><i class="fa-solid fa-stopwatch"></i> Auto Stop Timer (minutes)</label><input id="bt-timer-min" type="number" placeholder="e.g. 30" min="0" step="1"></div>
+            <div style="display:flex;gap:10px;margin-top:14px">
+                <button class="launch-btn" id="bt-save-btn" style="flex:1" onclick="saveBioTimerSettings()"><i class="fa-solid fa-save"></i><span>Save Settings</span></button>
+                <button class="launch-btn" id="bt-load-btn" style="flex:1" onclick="loadBioTimerUI()"><i class="fa-solid fa-rotate"></i><span>Reload</span></button>
+            </div>
+            <div id="bt-status" style="margin-top:10px;font-size:12px;color:var(--mut)"></div>
 
-            <div id="groups-list">
-                <div class="empty-groups">
-                    <div class="box"><i class="fa-solid fa-inbox"></i></div>
-                    <div class="t1">No active guilds yet</div>
-                    <div class="t2">Launch a new guild to get started</div>
-                </div>
+            <div style="margin-top:24px">
+                <div class="card-head"><div class="card-ic"><i class="fa-solid fa-list-ul"></i></div><div class="card-title">Active Guild Timers</div></div>
+                <div id="bt-timers-list"><div class="empty-groups"><div class="box"><i class="fa-solid fa-hourglass-start"></i></div><div class="t1">Loading timers...</div></div></div>
             </div>
         </div>
     </div>
@@ -409,7 +517,10 @@ button:disabled{opacity:.5;cursor:not-allowed}
 <!-- Bottom nav / side rail -->
 <nav class="nav">
     <button class="nav-btn active" data-tab="home" onclick="switchTab('home',this)"><i class="fa-solid fa-house"></i>Home</button>
-    <a class="nav-btn" href="/api-docs"><i class="fa-solid fa-code"></i>API Docs</a>
+    <button class="nav-btn" data-tab="guilds" onclick="switchTab('guilds',this)"><i class="fa-solid fa-shield-halved"></i>Guilds</button>
+    <button class="nav-btn" data-tab="logs" onclick="switchTab('logs',this)"><i class="fa-solid fa-list-check"></i>Logs</button>
+    <button class="nav-btn" data-tab="api-docs" onclick="switchTab('api-docs',this)"><i class="fa-solid fa-code"></i>API Docs</button>
+    <button class="nav-btn" data-tab="bio-timer" onclick="switchTab('bio-timer',this)"><i class="fa-solid fa-clock"></i><span>Bio & Timer</span></button>
 </nav>
 
 <!-- Squad Info Modal -->
@@ -525,6 +636,10 @@ function switchTab(name, btn){
     document.querySelectorAll(".tab-page").forEach(p=>p.classList.remove("active"));
     const pg = document.getElementById("page-" + name);
     if(pg) pg.classList.add("active");
+    if(name === "guilds") loadBots();
+    if(name === "logs"){ loadLogs(); loadBioPrefixUI(); }
+    if(name === "api-docs") loadApiDocs();
+    if(name === "bio-timer"){ loadBioTimerUI(); loadGuildTimers(); }
 }
 
 async function loadMe(){
@@ -535,10 +650,516 @@ async function loadMe(){
 function updateLaunchButton(){
     const btn = document.getElementById("launch-btn");
     const txt = document.getElementById("launch-text");
+    if(!btn || !txt) return;
     if(btn.dataset.loading === "true") return;
     btn.disabled = false;
     btn.classList.remove("insufficient");
     txt.innerText = "Launch Guild";
+}
+
+function renderTodayAnalytics(stats){
+    const today = (stats && stats.today) || {};
+    const launched = Number(today.launched || 0);
+    const completed = Number(today.completed || 0);
+    const max = Math.max(launched, completed, 1);
+    [["today-launches", launched], ["today-completed", completed]].forEach(([id, value]) => {
+        const el = document.getElementById(id);
+        if(el) el.innerText = value.toLocaleString();
+    });
+    [["bar-launches", "bar-launches-fill", launched], ["bar-completed", "bar-completed-fill", completed]].forEach(([valueId, fillId, value]) => {
+        const valueEl = document.getElementById(valueId);
+        const fillEl = document.getElementById(fillId);
+        if(valueEl) valueEl.innerText = value.toLocaleString();
+        if(fillEl) fillEl.style.height = Math.max(value ? 8 : 0, Math.round((value / max) * 100)) + "%";
+    });
+    const updated = document.getElementById("today-updated");
+    if(updated) updated.innerText = "Updated " + new Date().toLocaleTimeString();
+}
+
+let _history = [];
+let _apiRequests = [];
+let _logMode = "history";
+function setLogMode(mode, btn){
+    _logMode = mode || "history";
+    document.querySelectorAll("[data-log-mode]").forEach(b => b.classList.remove("active"));
+    if(btn) btn.classList.add("active");
+    const table = document.querySelector(".history-table-wrap");
+    const summary = document.querySelector(".history-summary");
+    const filters = document.querySelector(".history-filters");
+    const requests = document.getElementById("api-requests-list");
+    const showingHistory = _logMode === "history";
+    if(table) table.hidden = !showingHistory;
+    if(summary) summary.hidden = !showingHistory;
+    if(filters) filters.hidden = !showingHistory;
+    if(requests){
+        requests.hidden = showingHistory;
+        if(!showingHistory) renderApiRequests();
+    }
+}
+function renderHistory(){
+    const body = document.getElementById("history-body");
+    if(!body) return;
+    const date = document.getElementById("history-date")?.value || "";
+    const rows = _history.filter(row => !date || row.date === date);
+    if(!rows.length){
+        body.innerHTML = `<tr><td colspan="6"><div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No successful launch requests</div></div></td></tr>`;
+        return;
+    }
+    body.innerHTML = rows.slice().reverse().map(row => {
+        const response = row.response || {};
+        const message = response.message || "Squad launched successfully";
+        const launchType = row.source === "api" ? "API launch" : "Web launch";
+        const dateTime = row.date_time || ((row.date || "") + " " + (row.time || ""));
+        return `<tr>
+            <td>${esc(dateTime)}</td>
+            <td class="launch-type">${launchType}</td>
+            <td class="guild-id">${esc(row.guild_id || "—")}</td>
+            <td>${esc(row.region || "—")}</td>
+            <td class="details">—</td>
+            <td class="result">${Number(row.status || 200)} · ${esc(message)}</td>
+        </tr>`;
+    }).join("");
+}
+function renderApiRequests(){
+    const box = document.getElementById("api-requests-list");
+    if(!box) return;
+    const rows = _apiRequests.filter(row => row.source === "api");
+    if(!rows.length){
+        box.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No API requests yet</div></div>`;
+        return;
+    }
+    box.innerHTML = rows.slice().reverse().map(row => {
+        const ok = Number(row.status || 0) < 400;
+        return `<div class="log ${ok ? "success" : "error"}"><time>${esc(row.time || "")}</time><span><b>API</b> · ${esc(row.method || "")} ${esc(row.path || "")} · ${Number(row.status || 0)} · ${Number(row.duration_ms || 0)}ms</span></div>`;
+    }).join("");
+}
+async function loadLogs(){
+    try{
+        const r = await fetch("/api/logs/success");
+        const d = await r.json();
+        if(d.ok){
+            _history = d.history || d.success || [];
+            _apiRequests = d.requests || [];
+            document.getElementById("history-total").innerText = d.total ?? _history.length;
+            document.getElementById("history-guilds").innerText = d.unique_guilds ?? new Set(_history.map(r => r.guild_id)).size;
+            document.getElementById("history-web").innerText = d.web_launches ?? _history.filter(r => r.source === "web").length;
+            document.getElementById("history-api").innerText = d.api_launches ?? _history.filter(r => r.source === "api").length;
+            document.getElementById("history-total-small").innerText = d.total ?? _history.length;
+            renderHistory();
+            setLogMode(_logMode, document.querySelector("[data-log-mode].active"));
+        }
+    }catch(e){}
+}
+async function loadApiDocs(){
+    const box = document.getElementById("api-docs-routes");
+    if(!box || box.dataset.loaded === "true") return;
+    try{
+        const r = await fetch("/api/v1/docs");
+        const d = await r.json();
+        const routes = d.routes || [];
+        box.innerHTML = routes.map(route => {
+            const request = route.request ? JSON.stringify(route.request, null, 2) : "No request body";
+            const response = JSON.stringify(route.response || {}, null, 2);
+            const body = route.request ? ` -H 'Content-Type: application/json' -d '${JSON.stringify(route.request)}'` : "";
+            return `<article class="docs-route"><div class="docs-method ${String(route.method).toLowerCase()}">${esc(route.method)}</div><div><div class="docs-path">${esc(route.path)}</div><div class="docs-summary">${esc(route.summary || "")}</div><span class="docs-label">Request</span><code class="docs-json">${esc(request)}</code><span class="docs-label">Response</span><code class="docs-json">${esc(response)}</code><span class="docs-label">cURL</span><code class="docs-curl">curl${body} http://YOUR_HOST:25573${esc(route.path)}</code></div></article>`;
+        }).join("") || `<div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No API routes found</div></div>`;
+        box.dataset.loaded = "true";
+    }catch(e){
+        box.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-triangle-exclamation"></i></div><div class="t1">Unable to load API routes</div></div>`;
+    }
+}
+function clearHistoryDate(){
+    const input = document.getElementById("history-date");
+    if(input) input.value = "";
+    renderHistory();
+}
+
+// ==================== BIO PREFIX UI ====================
+async function loadBioPrefixUI(){
+    try{
+        const r = await fetch("/api/bio/prefix");
+        const d = await r.json();
+        if(d.ok){
+            const input = document.getElementById("bio-prefix");
+            if(input) input.value = d.prefix || "";
+            const status = document.getElementById("bio-status");
+            if(status) status.innerText = d.prefix ? `Saved: "${d.prefix}"` : "No bio prefix set.";
+        }
+    }catch(e){}
+}
+
+async function saveBioPrefix(){
+    const input = document.getElementById("bio-prefix");
+    const btn = document.getElementById("bio-save-btn");
+    const status = document.getElementById("bio-status");
+    if(!input) return;
+    const prefix = input.value.trim();
+    if(!btn) return;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+    try{
+        const r = await fetch("/api/bio/prefix", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({prefix})
+        });
+        const d = await r.json();
+        if(d.ok){
+            if(status) status.style.color = "var(--ok)";
+            if(status) status.innerText = `✓ Saved: "${d.prefix}" — will apply to new guild accounts.`;
+            toast("Bio prefix saved", "success");
+        }else{
+            if(status) status.style.color = "var(--err)";
+            if(status) status.innerText = d.error || "Save failed";
+            toast(d.error || "Save failed", "error");
+        }
+    }catch(e){
+        if(status) status.style.color = "var(--err)";
+        if(status) status.innerText = "Network error";
+        toast("Network error", "error");
+    }finally{
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-save"></i><span>Save Bio Prefix</span>';
+    }
+}
+
+// ==================== BIO & TIMER UI ====================
+async function loadBioTimerUI(){
+    try{
+        const [r1, r2] = await Promise.all([
+            fetch("/api/bio/prefix"),
+            fetch("/api/guild/timers")
+        ]);
+        const d1 = await r1.json();
+        const d2 = await r2.json();
+        if(d1.ok){
+            const input = document.getElementById("bt-bio-prefix");
+            if(input) input.value = d1.prefix || "";
+        }
+        const guestInput = document.getElementById("bt-guest-prefix");
+        if(guestInput) guestInput.value = localStorage.getItem("bt_guest_prefix") || "HARDIK";
+        const timerInput = document.getElementById("bt-timer-min");
+        if(timerInput) timerInput.value = localStorage.getItem("bt_timer_min") || "";
+        const status = document.getElementById("bt-status");
+        if(status) status.innerText = d1.ok && d1.prefix ? `Bio: "${d1.prefix}"` : "No bio prefix set.";
+        renderGuildTimers(d2.timers || {});
+    }catch(e){
+        const list = document.getElementById("bt-timers-list");
+        if(list) list.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-triangle-exclamation"></i></div><div class="t1">Unable to load timers</div></div>`;
+    }
+}
+
+async function saveBioTimerSettings(){
+    const bioInput = document.getElementById("bt-bio-prefix");
+    const guestInput = document.getElementById("bt-guest-prefix");
+    const timerInput = document.getElementById("bt-timer-min");
+    const btn = document.getElementById("bt-save-btn");
+    const status = document.getElementById("bt-status");
+    if(!bioInput || !btn) return;
+
+    const bio = bioInput.value.trim();
+    const guest = guestInput ? guestInput.value.trim() : "HARDIK";
+    const timer = timerInput ? timerInput.value.trim() : "";
+
+    // Save guest prefix and timer to localStorage (per-browser setting)
+    if(guestInput) localStorage.setItem("bt_guest_prefix", guest);
+    if(timerInput) localStorage.setItem("bt_timer_min", timer);
+
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+    try{
+        const r = await fetch("/api/bio/prefix", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({prefix: bio})
+        });
+        const d = await r.json();
+        if(d.ok){
+            if(status) status.style.color = "var(--ok)";
+            if(status) status.innerText = `✓ Bio: "${bio}" | Guest: "${guest}" | Timer: ${timer || "none"} min`;
+            toast("Bio & Timer settings saved", "success");
+        }else{
+            if(status) status.style.color = "var(--err)";
+            if(status) status.innerText = d.error || "Save failed";
+            toast(d.error || "Save failed", "error");
+        }
+    }catch(e){
+        if(status) status.style.color = "var(--err)";
+        if(status) status.innerText = "Network error";
+        toast("Network error", "error");
+    }finally{
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-save"></i><span>Save Settings</span>';
+    }
+}
+
+function renderGuildTimers(timers){
+    const list = document.getElementById("bt-timers-list");
+    if(!list) return;
+    const items = Object.values(timers || {});
+    if(!items.length){
+        list.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No guild timers yet</div></div>`;
+        return;
+    }
+    const now = timeNow();
+    list.innerHTML = items.map(t => {
+        const running = t.status === "running";
+        const remaining = running && t.started_at && t.duration_minutes
+            ? Math.max(0, Math.floor((t.started_at + t.duration_minutes * 60 - now) / 60))
+            : 0;
+        const remainingTxt = running ? `⏳ ${remaining} min left` : "✅ Completed";
+        const cls = running ? "guild-status" : "guild-status done";
+        return `<div class="guild-directory-card" style="justify-content:space-between">
+            <div>
+                <div class="g-name">${esc(t.clan_id || "—")}</div>
+                <div class="g-meta">Group: ${esc(t.group_id || "—")} · Region: ${esc(t.region || "—")} · Bots: ${t.count || 0}</div>
+                <div class="g-meta" style="font-size:11px">Bio: ${esc(t.bio_prefix || "—")} | Guest: ${esc(t.guest_prefix || "—")}</div>
+            </div>
+            <div style="text-align:right">
+                <div class="${cls}">${remainingTxt}</div>
+                ${running ? `<button type="button" class="launch-btn" style="width:auto;padding:6px 12px;font-size:11px;margin-top:6px" onclick="stopGuild('${escAttr(t.clan_id)}')"><i class="fa-solid fa-stop"></i> Stop Now</button>` : `<span style="color:var(--mut);font-size:11px">Stopped</span>`}
+            </div>
+        </div>`;
+    }).join("");
+}
+
+function timeNow(){
+    return Math.floor(Date.now() / 1000);
+}
+
+async function loadGuildTimers(){
+    try{
+        const r = await fetch("/api/guild/timers");
+        const d = await r.json();
+        if(d.ok) renderGuildTimers(d.timers || {});
+    }catch(e){}
+}
+
+async function stopGuild(clanId){
+    const btn = event ? event.target : null;
+    if(btn){ btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>'; }
+    try{
+        const r = await fetch("/api/guild/stop", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({clan_id: clanId})
+        });
+        const d = await r.json();
+        if(d.ok){
+            toast(`Guild ${clanId} stopped`, "success");
+            loadGuildTimers();
+            renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats);
+        }else{
+            toast(d.error || "Stop failed", "error");
+        }
+    }catch(e){
+        toast("Network error", "error");
+    }finally{
+        if(btn){ btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-stop"></i> Stop Now'; }
+    }
+}
+
+// ==================== QUICK LAUNCH (GUILD TAB) ====================
+async function quickLaunchGuild(){
+    const clanInput = document.getElementById("gq-clan");
+    const regionSelect = document.getElementById("gq-region");
+    const btn = document.getElementById("gq-launch-btn");
+    const status = document.getElementById("gq-status");
+    if(!clanInput || !btn) return;
+    const clan = clanInput.value.trim();
+    if(!clan){ toast("Enter Guild ID", "error"); return; }
+    if(!/^\d+$/.test(clan)){ toast("Guild ID must be digits only", "error"); return; }
+    const count = 4;
+    const region = regionSelect ? regionSelect.value : "IND";
+
+    // Show launch progress popup (same as old UI)
+    document.getElementById("lm-region").innerText = region;
+    document.getElementById("lm-clan").innerText = clan;
+    document.getElementById("lm-cost").innerText = "Public launch";
+    document.getElementById("lm-foot-btn").innerText = "Launching...";
+    _renderLaunchProgress({step: 1, done: 0, total: count, stage_text: `Connecting to ${region} guest server...`}, count);
+    const premiumLoad = document.getElementById("premium-load");
+    premiumLoad.classList.add("active");
+    premiumLoad.setAttribute("aria-hidden", "false");
+
+    _launchStartedAt = Date.now();
+    if(_launchTimerInt) clearInterval(_launchTimerInt);
+    _launchTimerInt = setInterval(()=>{
+        const sec = Math.max(0, Math.floor((Date.now() - _launchStartedAt) / 1000));
+        const m = Math.floor(sec / 60), s = String(sec % 60).padStart(2, "0");
+        const el = document.getElementById("lm-elapsed");
+        if(el) el.innerText = `${m}:${s}`;
+    }, 500);
+
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Launching...';
+    try{
+        const r = await fetch("/api/v1/launch", {
+            method:"POST", headers:{"Content-Type":"application/json","X-Launch-Source":"web"},
+            body: JSON.stringify({guild_id: clan, count, region})
+            // bio_prefix, guest_prefix, timer_minutes not sent -> backend uses saved defaults
+        });
+        const d = await r.json();
+        if(!d.ok){
+            toast(d.error || "Launch failed", "error");
+            closeLaunchModal();
+            return;
+        }
+        toast("Guild launching...", "success");
+        if(status) status.style.color = "var(--ok)";
+        if(status) status.innerText = `✓ Launched guild ${clan} (${count} bots)`;
+
+        let finished = false;
+        const pollOnce = async () => {
+            if(finished) return;
+            try{
+                const pr = await fetch("/api/progress");
+                const pd = await pr.json();
+                _renderLaunchProgress(pd.create_meta || {}, count);
+                if(!pd.creating && (Date.now() - _launchStartedAt) > 1200){
+                    finished = true;
+                    document.getElementById("lm-s1").className = "lm-st done";
+                    document.getElementById("lm-s2").className = "lm-st done";
+                    document.getElementById("lm-s3").className = "lm-st done";
+                    document.getElementById("lm-l2").className = "lm-line done";
+                    document.getElementById("lm-bar-fill").style.width = "100%";
+                    document.getElementById("lm-foot-btn").innerText = "Group Ready ✓";
+                    loadBots();
+                    setTimeout(closeLaunchModal, 1100);
+                }
+            }catch(_){}
+        };
+        if(_launchPollInt) clearInterval(_launchPollInt);
+        _launchPollInt = setInterval(pollOnce, 650);
+        pollOnce();
+
+        clanInput.value = "";
+    }catch(e){
+        if(status) status.style.color = "var(--err)";
+        if(status) status.innerText = "Network error";
+        toast("Network error", "error");
+        closeLaunchModal();
+    }finally{
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-bolt"></i><span>Launch Guild</span>';
+    }
+}
+
+function clearQuickLaunch(){
+    const clanInput = document.getElementById("gq-clan");
+    const status = document.getElementById("gq-status");
+    if(clanInput) clanInput.value = "";
+    if(status) status.innerText = "";
+}
+
+let _guildMode = "running";
+let _selectedGuildId = "";
+let _guildSnapshot = {teams:[], accs:[], logs:[], stats:{}};
+
+function _guildIsRunning(team){
+    const active = Number(team.active_matches || 0) > 0;
+    const live = (team.bots_live || []).some(b => {
+        const st = String(b.status || "").toUpperCase();
+        return !b.is_paused && ["ONLINE","IN_MATCH","SEARCHING","IN_TEAM","JOINING","CONNECTING"].some(k => st.includes(k));
+    });
+    return active || live;
+}
+
+function setGuildMode(mode, btn){
+    _guildMode = mode === "completed" ? "completed" : "running";
+    document.querySelectorAll(".guild-tab").forEach(b => b.classList.remove("active"));
+    if(btn) btn.classList.add("active");
+    _selectedGuildId = "";
+    const detail = document.getElementById("guild-detail-view");
+    if(detail){ detail.hidden = true; detail.innerHTML = ""; }
+    const page = document.getElementById("page-guilds");
+    if(page) page.classList.remove("guild-detail-only");
+    renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats);
+}
+
+function renderGuildDirectory(teams, accs, logs, statsData){
+    const list = document.getElementById("guild-directory");
+    if(!list) return;
+    _guildSnapshot = {teams: teams || [], accs: accs || [], logs: logs || [], stats: statsData || {}};
+    const grouped = new Map();
+    (teams || []).forEach(t => {
+        const cid = String(t.clan_id || t.guild_id || t.group_id || "");
+        if(!cid) return;
+        if(!grouped.has(cid)) grouped.set(cid, []);
+        grouped.get(cid).push(t);
+    });
+    const all = [...grouped.entries()].map(([cid, rows]) => ({cid, rows, running: rows.some(_guildIsRunning)}));
+    const running = all.filter(g => g.running);
+    const completed = all.filter(g => !g.running);
+    const selected = _guildMode === "completed" ? completed : running;
+    const runningCount = document.getElementById("running-count");
+    const completedCount = document.getElementById("completed-count");
+    if(runningCount) runningCount.innerText = running.length;
+    if(completedCount) completedCount.innerText = completed.length;
+
+    // Build new HTML
+    let newHtml;
+    if(!selected.length){
+        newHtml = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-${_guildMode === "running" ? "bolt" : "circle-check"}"></i></div><div class="t1">No ${_guildMode} guilds</div><div class="t2">${_guildMode === "running" ? "Launch a guild to see it here" : "Completed guilds will appear here"}</div></div>`;
+    } else {
+        newHtml = selected.map(g => {
+            const first = g.rows[0] || {};
+            const info = first.clan_info || {};
+            const name = info.clan_name || first.clan_name || ("Guild " + g.cid);
+            const region = String(info.region || first.region || "BD").toUpperCase();
+            const active = g.rows.reduce((n, t) => n + Number(t.active_matches || 0), 0);
+            const bots = g.rows.reduce((n, t) => n + Number(t.count || (t.bots_live || []).length || 0), 0);
+            return `<button type="button" class="guild-directory-card" onclick="selectGuild('${escAttr(g.cid)}')">
+                <div><div class="g-name">${esc(name)}</div><div class="g-meta">ID ${esc(g.cid)} · ${esc(region)} · ${g.rows.length} squad${g.rows.length === 1 ? "" : "s"} · ${bots} bots</div></div>
+                <div class="g-right"><span class="guild-status ${g.running ? "" : "done"}"><i></i>${g.running ? (active ? active + " live matches" : "Running") : "Completed"}</span><div class="g-meta">View details <i class="fa-solid fa-arrow-right"></i></div></div>
+            </button>`;
+        }).join("");
+    }
+
+    // Only update DOM if content actually changed (prevents scroll jump on every poll)
+    if(list._lastHtml !== newHtml){
+        const scrollTop = list.scrollTop;
+        list._lastHtml = newHtml;
+        list.innerHTML = newHtml;
+        list.scrollTop = scrollTop;
+    }
+
+    if(_selectedGuildId && selected.some(g => g.cid === _selectedGuildId)){
+        selectGuild(_selectedGuildId);
+    }
+}
+
+function selectGuild(clanId){
+    const rows = (_guildSnapshot.teams || []).filter(t => String(t.clan_id || t.guild_id || t.group_id || "") === String(clanId));
+    if(!rows.length) return;
+    _selectedGuildId = String(clanId);
+    const parts = renderClanBundleParts(String(clanId), rows, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats);
+    const first = rows[0] || {};
+    const guildInfo = first.clan_info || {};
+    const guildName = guildInfo.clan_name || first.clan_name || ("Guild " + clanId);
+    const detail = document.getElementById("guild-detail-view");
+    const list = document.getElementById("guild-directory");
+    if(!detail || !list) return;
+    document.querySelectorAll(".tab-page").forEach(p => p.classList.remove("active"));
+    const guildPage = document.getElementById("page-guilds");
+    if(guildPage) guildPage.classList.add("active", "guild-detail-only");
+    detail.innerHTML = `<div class="guild-detail-head"><h3><i class="fa-solid fa-shield-halved"></i> ${esc(guildName)}</h3><button type="button" class="guild-back" onclick="closeGuildDetail()"><i class="fa-solid fa-arrow-left"></i> Back to guilds</button></div>${parts.hero}${parts.map}${parts.chart}<div class="gc-cards-grid">${parts.cards}</div>`;
+    list.hidden = true;
+    list.style.display = "none";
+    detail.hidden = false;
+    detail.style.display = "block";
+    const page = document.getElementById("page-guilds");
+    if(page) page.classList.add("guild-detail-only");
+    document.body.classList.add("guild-focus");
+    detail.scrollIntoView({behavior:"smooth", block:"start"});
+}
+
+function closeGuildDetail(){
+    const detail = document.getElementById("guild-detail-view");
+    const list = document.getElementById("guild-directory");
+    if(detail){ detail.hidden = true; detail.style.display = "none"; detail.innerHTML = ""; }
+    if(list){ list.hidden = false; list.style.display = ""; }
+    const page = document.getElementById("page-guilds");
+    if(page) page.classList.remove("guild-detail-only");
+    document.body.classList.remove("guild-focus");
+    _selectedGuildId = "";
 }
 
 let _loadingBots = false;
@@ -587,6 +1208,7 @@ async function loadBots(){
         const accs = d.accounts || [];
         const logs = d.logs || [];
         _lastStatsData = d;
+        renderTodayAnalytics(d);
         _lastLogs = logs;
         currentBots = accs;
         lastBotFetch = Date.now();
@@ -632,6 +1254,27 @@ async function loadBots(){
         }));
         window.maxConcurrentMatches = (d && d.max_concurrent_matches !== undefined) ? Number(d.max_concurrent_matches) : 0;
         currentClans = myTeams;
+        // Preserve scroll during guild directory update
+        const listEl = document.getElementById("guild-directory");
+        const savedScroll = listEl ? listEl.scrollTop : 0;
+        const savedWindowScroll = window.scrollY;
+        renderGuildDirectory(myTeams, accs, logs, d);
+        if(listEl) listEl.scrollTop = savedScroll;
+        window.scrollTo(0, savedWindowScroll);
+        // Re-render guild detail view if open (realtime update) — preserve detail scroll too
+        if(_selectedGuildId && document.getElementById("guild-detail-view") && !document.getElementById("guild-detail-view").hidden){
+            const detailEl = document.getElementById("guild-detail-view");
+            const detailScroll = detailEl.scrollTop;
+            const rows = (myTeams || []).filter(t => String(t.clan_id || t.guild_id || t.group_id || "") === String(_selectedGuildId));
+            if(rows.length){
+                const parts = renderClanBundleParts(String(_selectedGuildId), rows, accs, logs, d);
+                const first = rows[0] || {};
+                const guildInfo = first.clan_info || {};
+                const guildName = guildInfo.clan_name || first.clan_name || ("Guild " + _selectedGuildId);
+                detailEl.innerHTML = `<div class="guild-detail-head"><h3><i class="fa-solid fa-shield-halved"></i> ${esc(guildName)}</h3><button type="button" class="guild-back" onclick="closeGuildDetail()"><i class="fa-solid fa-arrow-left"></i> Back to guilds</button></div>${parts.hero}${parts.map}${parts.chart}<div class="gc-cards-grid">${parts.cards}</div>`;
+                detailEl.scrollTop = detailScroll;
+            }
+        }
 
         const tb = document.getElementById("squad-toolbar");
         if(tb) tb.style.display = myTeams.length > 0 ? "flex" : "none";
@@ -677,6 +1320,7 @@ function animateGloryNumbers(scopeEl){
 
 function renderGroups(teams, accs, logs, statsData){
     const box = document.getElementById("groups-list");
+    if(!box) return;
     document.getElementById("groups-count").innerText = teams.length;
     const filtered = _filterTeamsList(teams);
 
@@ -900,7 +1544,7 @@ function renderClanBundleParts(cid, clanTeams, accs, logs, statsData){
     const clanName = cInfo.clan_name || first.clan_name || ("Guild " + cid);
     const region = String(cInfo.region || first.region || "BD").toUpperCase();
     const lv = Number(cInfo.level || 1);
-    const slogan = cInfo.slogan || "JXE Automated Glory Squad";
+    const slogan = cInfo.slogan || "Hardik Automated Glory Squad";
     const membersNum = Number(cInfo.member_count || 0);
     const capacity = Number(cInfo.capacity || 55);
     const captainUid = cInfo.captain_uid ? String(cInfo.captain_uid) : "—";
@@ -1483,7 +2127,7 @@ async function copySquadValue(button){
 
 function downloadSquadInfo(){
     if(!currentSquadExport||!currentSquadExport.bots.length){toast("No squad data to download","error");return;}
-    const lines=["JXE GLORY — SQUAD INFO","Guild ID: "+currentSquadExport.clanId,"",...currentSquadExport.bots.flatMap((bot,index)=>[
+    const lines=["HARDIK GLORY — SQUAD INFO","Guild ID: "+currentSquadExport.clanId,"",...currentSquadExport.bots.flatMap((bot,index)=>[
         "BOT "+(index+1),
         "Name: "+bot.nickname,
         "Level: "+bot.level,
@@ -1497,7 +2141,7 @@ function downloadSquadInfo(){
     const blob=new Blob([String.fromCharCode(65279)+lines.join(String.fromCharCode(13,10))],{type:"text/plain;charset=utf-8"});
     const url=URL.createObjectURL(blob),link=document.createElement("a");
     const safeId=currentSquadExport.clanId.replace(/[^a-z0-9_-]/gi,"_");
-    link.href=url;link.download="JXE-GLORY-Squad-"+(safeId||"info")+".txt";link.style.display="none";
+    link.href=url;link.download="HARDIK-GLORY-Squad-"+(safeId||"info")+".txt";link.style.display="none";
     document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1200);
     toast("Squad info file downloaded","success");
 }
@@ -1572,7 +2216,7 @@ async function launchGroup(){
 
     try{
         const r = await fetch("/api/v1/launch", {
-            method:"POST", headers:{"Content-Type":"application/json"},
+            method:"POST", headers:{"Content-Type":"application/json","X-Launch-Source":"web"},
             body: JSON.stringify({guild_id: clan, count, region})
         });
         const d = await r.json();
@@ -1642,9 +2286,16 @@ async function checkNotices(){
 
 function manualRefresh(){ loadBots(); loadMe(); toast("Refreshed", "info"); }
 
-document.getElementById("g-count").addEventListener("change", updateLaunchButton);
+function updateHeaderClock(){
+    const el = document.getElementById("header-clock");
+    if(el) el.innerText = new Date().toLocaleTimeString([], {hour12:false});
+}
+updateHeaderClock();
+const countSelect = document.getElementById("g-count");
+if(countSelect) countSelect.addEventListener("change", updateLaunchButton);
 
 setInterval(()=>{
+    updateHeaderClock();
     if(document.visibilityState !== "visible") return;
     const el = document.getElementById("last-updated");
     if(el && lastBotFetch){
@@ -1661,8 +2312,6 @@ setInterval(()=>{
     if(document.visibilityState !== "visible") return;
     if(Date.now() < _touchScrollUntil) return;
     if(window.innerWidth <= 768 && document.querySelector(".modal-bg.active,.jxe-pop-bg.active,.notice-modal-bg.active")) return;
-    const home = document.getElementById("page-home");
-    if(home && !home.classList.contains("active")) return;
     loadBots();
 }, 3000);
 setInterval(()=>{
