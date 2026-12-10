@@ -76,7 +76,66 @@ class Config:
     NICK_PREFIX = "JXE"
 
 
-# Regional IP pools for authentic MajorLogin registration
+GUEST_PROXIES_FILE = os.path.join(CURRENT_DIR, "guest_proxies.json")
+GUEST_GEN_PROXIES: List[str] = []
+
+
+def load_guest_gen_proxies() -> List[str]:
+    if GUEST_GEN_PROXIES:
+        return [str(x).strip() for x in GUEST_GEN_PROXIES if str(x).strip()]
+    env_val = os.environ.get("GUEST_GEN_PROXIES", "").strip()
+    if env_val:
+        return [x.strip() for x in env_val.replace("\n", ",").split(",") if x.strip()]
+    try:
+        if os.path.exists(GUEST_PROXIES_FILE):
+            with open(GUEST_PROXIES_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return [str(x).strip() for x in data if str(x).strip()]
+    except Exception:
+        pass
+    return []
+
+
+def _parse_proxy_dict(spec: Optional[str]) -> Optional[Dict[str, str]]:
+    if not spec:
+        return None
+    s = str(spec).strip()
+    if not s:
+        return None
+    if s.startswith(("http://", "https://", "socks5://", "socks5h://")):
+        return {"http": s, "https": s}
+    parts = s.split(":")
+    if len(parts) == 4:
+        ip, port, user, pwd = parts
+        url = f"http://{quote(user, safe='')}:{quote(pwd, safe='')}@{ip}:{port}"
+        return {"http": url, "https": url}
+    if len(parts) == 2:
+        ip, port = parts
+        url = f"http://{ip}:{port}"
+        return {"http": url, "https": url}
+    return None
+
+
+def _proxy_label(spec: Optional[str]) -> str:
+    if not spec:
+        return "VPS"
+    parts = str(spec).strip().split(":")
+    if len(parts) >= 2:
+        return f"{parts[0]}:{parts[1]}"
+    return str(spec)
+
+
+def _build_route_session(proxy_spec: Optional[str] = None) -> requests.Session:
+    s = requests.Session()
+    s.verify = False
+    s.trust_env = False
+    p = _parse_proxy_dict(proxy_spec)
+    if p:
+        s.proxies.update(p)
+    return s
+
+
 REGIONAL_IPS = {
     "BD": ["103.145.210.140", "103.191.178.178", "103.191.179.228", "103.205.180.12", "103.108.144.50"],
     "IND": ["103.212.144.10", "49.36.128.45", "106.51.72.18", "117.211.89.20"],
@@ -564,6 +623,20 @@ class GarenaClient:
     def __init__(self, session: Optional[requests.Session] = None):
         self.session = session or requests.Session()
         self.session.verify = False
+        self.last_error: str = ""
+        self.rate_limited: bool = False
+
+    def _check_rate_limit(self, resp) -> bool:
+        if resp.status_code in (403, 429, 503):
+            self.rate_limited = True
+            self.last_error = f"HTTP {resp.status_code}"
+            return True
+        low = (resp.text or "")[:300].lower()
+        if any(k in low for k in ("rate_limit", "ratelimit", "too_many", "too many", "frequent")):
+            self.rate_limited = True
+            self.last_error = f"rate_limit ({resp.status_code})"
+            return True
+        return False
 
     # ── 1. Register Guest (from gen.py register_guest) ──
     def register_guest(self, password: str, retries: int = 3) -> Optional[str]:
@@ -588,17 +661,26 @@ class GarenaClient:
         for _ in range(retries):
             try:
                 r = self.session.post(url, data=body, headers=headers, timeout=15, verify=False)
+                if self._check_rate_limit(r):
+                    return None
                 if r.status_code != 200:
+                    self.last_error = f"register_guest HTTP {r.status_code}"
                     time.sleep(0.1)
                     continue
                 d = r.json()
                 if d.get("code") != 0:
+                    err_str = str(d.get("error") or d.get("msg") or d.get("code") or "")
+                    self.last_error = f"register_guest code={d.get('code')} {err_str}".strip()
+                    if any(k in err_str.lower() for k in ("rate", "limit", "frequent", "too_many")):
+                        self.rate_limited = True
+                        return None
                     time.sleep(0.1)
                     continue
                 uid = d.get("data", {}).get("uid")
                 if uid:
                     return str(uid)
-            except Exception:
+            except Exception as e:
+                self.last_error = f"register_guest {type(e).__name__}"
                 time.sleep(0.1)
         return None
 
@@ -623,7 +705,10 @@ class GarenaClient:
         for _ in range(retries):
             try:
                 r = self.session.post(url, data=payload, headers=headers, timeout=30, verify=False)
+                if self._check_rate_limit(r):
+                    return None
                 if r.status_code != 200:
+                    self.last_error = f"get_token HTTP {r.status_code}"
                     time.sleep(0.1)
                     continue
                 d = r.json()
@@ -635,7 +720,8 @@ class GarenaClient:
                         "open_id": oi,
                         "platform": 4,
                     }
-            except Exception:
+            except Exception as e:
+                self.last_error = f"get_token {type(e).__name__}"
                 time.sleep(0.1)
         return None
 
@@ -677,7 +763,10 @@ class GarenaClient:
         for _ in range(retries):
             try:
                 r = self.session.post(Config.URL_MAJOR_REGISTER, data=encrypted, headers=headers, timeout=30, verify=False)
+                if self._check_rate_limit(r):
+                    return None
                 if r.status_code != 200:
+                    self.last_error = f"major_register HTTP {r.status_code}"
                     time.sleep(0.1)
                     continue
                 proto = decode_protobuf_dict(r.content)
@@ -774,7 +863,10 @@ class GarenaClient:
         for _ in range(retries):
             try:
                 resp = self.session.post(url, headers=hdrs, data=payload, verify=False, timeout=8)
+                if self._check_rate_limit(resp):
+                    return None
                 if resp.status_code != 200 or len(resp.content) < 40:
+                    self.last_error = f"major_login HTTP {resp.status_code}"
                     continue
                 if b"Protection Bypass" in resp.content or b"account banned" in resp.content.lower():
                     return None
@@ -874,13 +966,13 @@ class AccountGenerator:
         custom_password: Optional[str] = None,
         output_filename: Optional[str] = None,
         active_mode: bool = True,
+        callback=None,
     ) -> Optional[Dict[str, Any]]:
         """
         Creates one Free Fire Guest account.
-        Defaults to Active mode (active_mode=True) for full OB55 in-game initialization.
+        First attempt always uses VPS IP directly; on failure/rate-limit, rotates
+        through GUEST_GEN_PROXIES sequentially.
         """
-        api = GarenaClient(session)
-
         def _gd(rj, k):
             if not rj:
                 return None
@@ -893,21 +985,40 @@ class AccountGenerator:
                 return v.get("data")
             return None
 
-        release_v, game_version, login_url, gop_url, app_version = fetch_version_config(region, api.session)
         lang = Config.REGION_LANG.get(region.upper(), "en")
+        routes: List[Any] = [session] if session is not None else ([None] + load_guest_gen_proxies())
+        last_reason = ""
 
-        for _attempt in range(3):
+        for r_idx, route in enumerate(routes):
+            own_session = None
+            if isinstance(route, requests.Session):
+                api = GarenaClient(route)
+                route_label = "CUSTOM"
+            else:
+                own_session = _build_route_session(route)
+                api = GarenaClient(own_session)
+                route_label = _proxy_label(route)
+
+            if r_idx > 0 and callback:
+                try:
+                    callback(f"[IP-ROTATE] Route {routes[r_idx - 1] and _proxy_label(routes[r_idx - 1]) or 'VPS'} failed ({last_reason or 'error'}), rotating to {route_label}...")
+                except Exception:
+                    pass
+
             try:
+                release_v, game_version, login_url, gop_url, app_version = fetch_version_config(region, api.session)
                 password = custom_password or generate_password()
 
                 # 1. Guest Registration (from gen.py register_guest)
                 uid = api.register_guest(password)
                 if not uid:
+                    last_reason = api.last_error or "register_guest failed"
                     continue
 
                 # 2. Token Grant (from gen.py get_token)
                 tok = api.get_token(uid, password)
                 if not tok:
+                    last_reason = api.last_error or "get_token failed"
                     continue
 
                 open_id = tok["open_id"]
@@ -942,6 +1053,7 @@ class AccountGenerator:
                     }
                     account_id = api.send_major_register(nick, access_token, open_id, region)
                 if not account_id:
+                    last_reason = api.last_error or "major_register failed"
                     continue
 
                 # 4. Send Newbie Choice (from gen.py send_newbie)
@@ -960,12 +1072,14 @@ class AccountGenerator:
                     time.sleep(0.01)
 
                 if not res_json:
+                    last_reason = api.last_error or "major_login failed"
                     continue
 
                 jwt_token = _gd(res_json, 8)
                 server_url_raw = _gd(res_json, 10)
 
                 if not jwt_token:
+                    last_reason = "missing jwt_token"
                     continue
 
                 # Region selection if server_url not yet returned (from gen.py send_choose_region)
@@ -987,6 +1101,7 @@ class AccountGenerator:
                     account_id = _gd(res_json, 1) or account_id
 
                 if not server_url_raw:
+                    last_reason = "missing server_url"
                     continue
                 if region.upper() == "IND" and ("client.ind.freefiremobile.com" in str(server_url_raw) or "ppmainecoonghj.com" in str(server_url_raw)):
                     server_url_raw = "https://clientbp.freefireind.in"
@@ -1113,8 +1228,15 @@ class AccountGenerator:
                 _save_account_record(record, output_filename)
                 return record
 
-            except Exception:
+            except Exception as e:
+                last_reason = f"{type(e).__name__}: {str(e)[:60]}"
                 time.sleep(0.1)
+            finally:
+                if own_session is not None:
+                    try:
+                        own_session.close()
+                    except Exception:
+                        pass
 
         return None
 
@@ -1143,12 +1265,12 @@ class AccountGenerator:
 
         def _worker(idx: int) -> Optional[Dict[str, Any]]:
             _emit(f"[Account {idx}/{count}] Generating guest credentials ({prefix}_)...")
-            acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode)
+            acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode, callback=_emit)
             if acc:
                 _emit(f"[OK] [Account {idx}/{count}] Created: {acc.get('name')} | UID: {acc.get('uid')} | Status: {acc.get('status')}")
                 return acc
             _emit(f"[WARN] [Account {idx}/{count}] Generation failed, retrying...")
-            retry_acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode)
+            retry_acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode, callback=_emit)
             if retry_acc:
                 _emit(f"[OK] [Account {idx}/{count}] Created: {retry_acc.get('name')} | UID: {retry_acc.get('uid')}")
                 return retry_acc
