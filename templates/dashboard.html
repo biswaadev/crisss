@@ -497,6 +497,7 @@ code,pre,.mono{font-family:var(--font-family-code)}
         <button class="nav-btn" data-tab="guilds" onclick="switchTab('guilds',this)"><i class="fa-solid fa-shield-halved"></i><span>Guilds</span></button>
         <button class="nav-btn" data-tab="logs" onclick="switchTab('logs',this)"><i class="fa-solid fa-list-check"></i><span>History &amp; Bio</span></button>
         <button class="nav-btn" data-tab="api-docs" onclick="switchTab('api-docs',this)"><i class="fa-solid fa-key"></i><span>API Keys &amp; Docs</span></button>
+        <button class="nav-btn" data-tab="cluster" onclick="switchTab('cluster',this)"><i class="fa-solid fa-network-wired"></i><span>Cluster Nodes</span></button>
         <button class="nav-btn" data-tab="bio-timer" onclick="switchTab('bio-timer',this)"><i class="fa-solid fa-clock"></i><span>Timers &amp; Limits</span></button>
       </nav>
     </div>
@@ -875,6 +876,116 @@ code,pre,.mono{font-family:var(--font-family-code)}
           <div id="bt-timers-list"><div class="empty-groups"><div class="box"><i class="fa-solid fa-hourglass-start"></i></div><div class="t1">Loading timers…</div></div></div>
         </div>
       </section>
+
+      <!-- CLUSTER NODES (1-API MULTI-SERVER ROUTER) -->
+      <section class="tab-page" id="page-cluster">
+        <div class="kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px">
+          <div class="kpi-card">
+            <div class="kpi-top"><span>Connected Servers</span><i class="fa-solid fa-server"></i></div>
+            <div class="kpi-val blue" id="cl-online-nodes">0 / 0</div>
+            <div class="kpi-sub">Online / Configured</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top"><span>Running Guilds</span><i class="fa-solid fa-shield-halved"></i></div>
+            <div class="kpi-val green" id="cl-running-total">0 / 0</div>
+            <div class="kpi-sub">Active across all nodes</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top"><span>Free Slots</span><i class="fa-solid fa-circle-plus"></i></div>
+            <div class="kpi-val" id="cl-free-total">0</div>
+            <div class="kpi-sub">Ready for instant launch</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top"><span>Global Queue</span><i class="fa-solid fa-hourglass-half"></i></div>
+            <div class="kpi-val amber" id="cl-queue-total">0</div>
+            <div class="kpi-sub">Waiting for free server</div>
+          </div>
+        </div>
+
+        <div class="ov-grid">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-head-l">
+                <div class="card-ic"><i class="fa-solid fa-plus"></i></div>
+                <div><div class="card-title">Add Server API Node</div><div class="card-sub">Add as many Railway / VPS worker panels as you want</div></div>
+              </div>
+              <button type="button" class="btn btn-secondary" onclick="loadClusterTab(true)"><i class="fa-solid fa-rotate"></i><span>Sync All</span></button>
+            </div>
+            <div class="form-grid-2">
+              <div class="field"><label><i class="fa-solid fa-tag"></i> Server Name</label><input id="cl-node-name" type="text" placeholder="e.g. Railway-1 or VPS-IND"></div>
+              <div class="field"><label><i class="fa-solid fa-gauge-high"></i> Max Guilds (0 = Auto)</label><input id="cl-node-max" type="number" min="0" value="0" placeholder="0 = read from node"></div>
+            </div>
+            <div class="form-grid-2" style="margin-top:10px">
+              <div class="field"><label><i class="fa-solid fa-link"></i> Server URL</label><input id="cl-node-url" type="url" placeholder="https://your-app.up.railway.app"></div>
+              <div class="field"><label><i class="fa-solid fa-key"></i> Node API Key</label><input id="cl-node-key" type="text" class="mono" placeholder="hgl_..."></div>
+            </div>
+            <div style="display:flex;gap:10px;margin-top:14px">
+              <button type="button" class="launch-btn" id="cl-add-btn" style="flex:1" onclick="addClusterNode()"><i class="fa-solid fa-plus"></i><span>Add Server to Cluster</span></button>
+            </div>
+            <div id="cl-add-status" style="margin-top:10px;font-size:12px;color:var(--color-text-secondary)"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="card-head-l">
+                <div class="card-ic"><i class="fa-solid fa-rocket"></i></div>
+                <div><div class="card-title">1-API Auto Launch &amp; Unified Endpoint</div><div class="card-sub">Routes automatically to whichever server has free space</div></div>
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div class="field"><label><i class="fa-solid fa-hashtag"></i> Guild ID</label><input id="cl-launch-guild" type="text" inputmode="numeric" placeholder="e.g. 3057536176"></div>
+              <div class="field"><label><i class="fa-solid fa-earth-asia"></i> Region</label>
+                <select id="cl-launch-region">
+                  <option value="IND">IND - India</option>
+                  <option value="BD">BD - Bangladesh</option>
+                  <option value="ID">ID - Indonesia</option>
+                  <option value="ME">ME - Middle East</option>
+                  <option value="PK">PK - Pakistan</option>
+                  <option value="VN">VN - Vietnam</option>
+                  <option value="TH">TH - Thailand</option>
+                  <option value="BR">BR - Brazil</option>
+                  <option value="NA">NA - North America</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-grid-3" style="margin-top:10px">
+              <div class="field"><label><i class="fa-solid fa-pen"></i> Bio Prefix (opt)</label><input id="cl-launch-bio" type="text" placeholder="Default saved bio"></div>
+              <div class="field"><label><i class="fa-solid fa-user-tag"></i> Guest Name (opt)</label><input id="cl-launch-guest" type="text" placeholder="Default saved name"></div>
+              <div class="field"><label><i class="fa-solid fa-hourglass-half"></i> Timer Min (opt)</label><input id="cl-launch-timer" type="number" min="0" placeholder="Default timer"></div>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:12px">
+              <button type="button" class="launch-btn" id="cl-launch-btn" style="flex:1" onclick="launchOnCluster()"><i class="fa-solid fa-bolt"></i><span>Auto-Distribute Launch</span></button>
+              <button type="button" class="btn btn-secondary" onclick="stopClusterGuild()"><i class="fa-solid fa-stop"></i><span>Stop Guild</span></button>
+            </div>
+            <div id="cl-launch-status" style="margin-top:10px;font-size:12px;color:var(--color-text-secondary)"></div>
+            <div class="api-code mono" id="cl-unified-curl" style="margin-top:12px"></div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-head">
+            <div class="card-head-l">
+              <div class="card-ic"><i class="fa-solid fa-network-wired"></i></div>
+              <div><div class="card-title">Configured Cluster Servers</div><div class="card-sub">Live slots, latency, running Guild IDs, and node controls</div></div>
+            </div>
+          </div>
+          <div class="ov-guild-list" id="cluster-nodes-list">
+            <div class="empty-groups"><div class="box"><i class="fa-solid fa-server"></i></div><div class="t1">No cluster servers added yet</div><div class="t2">Add your hosted Railway / VPS panel URLs &amp; API keys above</div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-head-l">
+              <div class="card-ic"><i class="fa-solid fa-hourglass-half"></i></div>
+              <div><div class="card-title">Global Cluster Queue</div><div class="card-sub">When all servers are full, requests wait here and auto-launch on the first free server</div></div>
+            </div>
+          </div>
+          <div class="ov-guild-list" id="cluster-queue-list">
+            <div class="empty-groups"><div class="t1">Global queue is empty</div></div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 </div>
@@ -885,6 +996,7 @@ code,pre,.mono{font-family:var(--font-family-code)}
   <button class="nav-btn" data-tab="guilds" onclick="switchTab('guilds',this)"><i class="fa-solid fa-shield-halved"></i><span>Guilds</span></button>
   <button class="nav-btn" data-tab="logs" onclick="switchTab('logs',this)"><i class="fa-solid fa-list-check"></i><span>History</span></button>
   <button class="nav-btn" data-tab="api-docs" onclick="switchTab('api-docs',this)"><i class="fa-solid fa-key"></i><span>API</span></button>
+  <button class="nav-btn" data-tab="cluster" onclick="switchTab('cluster',this)"><i class="fa-solid fa-network-wired"></i><span>Cluster</span></button>
   <button class="nav-btn" data-tab="bio-timer" onclick="switchTab('bio-timer',this)"><i class="fa-solid fa-clock"></i><span>Timers</span></button>
 </nav>
 
@@ -1012,12 +1124,13 @@ function switchTab(name, btn){
   document.querySelectorAll(".tab-page").forEach(p=>p.classList.remove("active"));
   const pg = document.getElementById("page-" + name);
   if(pg) pg.classList.add("active");
-  const titles = {home:"Overview", guilds:"Guilds", logs:"History & Bio", "api-docs":"API Keys & Docs", "bio-timer":"Timers & Limits"};
+  const titles = {home:"Overview", guilds:"Guilds", logs:"History & Bio", "api-docs":"API Keys & Docs", cluster:"Cluster Nodes", "bio-timer":"Timers & Limits"};
   const topNm = document.getElementById("top-section-name");
   if(topNm) topNm.textContent = titles[name] || "Overview";
   if(name === "guilds" || name === "home") loadBots();
   if(name === "logs"){ loadLogs(); loadBioPrefixUI(); }
   if(name === "api-docs") loadApiDocs();
+  if(name === "cluster") loadClusterTab(true);
   if(name === "bio-timer"){ loadBioTimerUI(); loadGuildTimers(); loadQueueStatus(); }
 }
 
@@ -1522,6 +1635,162 @@ async function deleteApiKey(id){
 function copyText(txt){
   if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(()=>toast("Copied", "success")).catch(()=>toast("Copy failed", "error"));
 }
+async function loadClusterTab(force){
+  const curlEl = document.getElementById("cl-unified-curl");
+  if(curlEl){
+    const origin = window.location.origin || ("http://" + window.location.host);
+    curlEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><span style="font-size:11px;color:var(--color-text-secondary)">Master Unified Endpoint (1 API for all servers)</span><button type="button" class="ax-icon-btn" onclick="copyText('${escAttr(`curl -X POST ${origin}/api/v1/cluster/launch -H "Content-Type: application/json" -H "X-API-Key: YOUR_MASTER_KEY" -d '{"guild_id":"3057536176","count":4,"region":"IND","bio_prefix":"HARDIK","guest_prefix":"HARDIK","timer_minutes":30}'`)}')"><i class="fa-regular fa-copy"></i> Copy cURL</button></div><pre style="margin:0;white-space:pre-wrap">POST ${esc(origin)}/api/v1/cluster/launch\nHeaders: X-API-Key: YOUR_MASTER_API_KEY\nBody: {"guild_id":"3057536176","count":4,"region":"IND","bio_prefix":"HARDIK","guest_prefix":"HARDIK","timer_minutes":30}</pre>`;
+  }
+  try{
+    const r = await fetch("/api/cluster/nodes" + (force ? "?refresh=1" : ""));
+    const d = await r.json();
+    if(!d.ok) return;
+    document.getElementById("cl-online-nodes").textContent = `${Number(d.online_nodes||0)} / ${Number(d.node_count||0)}`;
+    document.getElementById("cl-running-total").textContent = `${Number(d.total_running_guilds||0)} / ${Number(d.total_max_guilds||0)}`;
+    document.getElementById("cl-free-total").textContent = Number(d.total_free_slots||0).toLocaleString();
+    document.getElementById("cl-queue-total").textContent = Number(d.cluster_queue_length||0).toLocaleString();
+
+    const list = document.getElementById("cluster-nodes-list");
+    const nodes = Array.isArray(d.nodes) ? d.nodes : [];
+    if(!nodes.length){
+      list.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-server"></i></div><div class="t1">No cluster servers added yet</div><div class="t2">Add your hosted Railway / VPS panel URLs &amp; API keys above</div></div>`;
+    } else {
+      list.innerHTML = nodes.map(n => {
+        const stCls = !n.enabled ? "done" : (n.online ? "" : "waiting");
+        const stTxt = !n.enabled ? "Disabled" : (n.online ? `Online · ${n.latency_ms}ms` : (n.error || "Offline"));
+        const runIds = Array.isArray(n.running_guild_ids) && n.running_guild_ids.length ? n.running_guild_ids.join(", ") : "Idle";
+        return `<div class="ov-guild-row">
+          <div>
+            <div class="ov-g-title">${esc(n.name)} <span class="mono" style="font-size:11px;color:var(--color-text-secondary)">${esc(n.base_url)}</span></div>
+            <div class="ov-g-sub">Slots: <b>${n.running_guilds} / ${n.max_guilds}</b> (${n.free_slots} free) · Queued: ${n.queued} · Bots: ${n.total_online}/${n.total_accounts} · Key: <span class="mono">${esc(n.api_key_masked||"****")}</span></div>
+            <div class="ov-g-sub">Guilds: <span class="mono">${esc(runIds)}</span></div>
+          </div>
+          <div class="ov-g-right">
+            <span class="guild-status ${stCls}"><i></i>${esc(stTxt)}</span>
+            <button type="button" class="ax-icon-btn" onclick="editClusterNodeMax('${escAttr(n.id)}',${Number(n.override_max_guilds||0)})">Max</button>
+            <button type="button" class="ax-icon-btn" onclick="toggleClusterNode('${escAttr(n.id)}',${!n.enabled})">${n.enabled?"Disable":"Enable"}</button>
+            <button type="button" class="g-stop-btn" style="margin:0" onclick="deleteClusterNode('${escAttr(n.id)}','${escAttr(n.name)}')">Remove</button>
+          </div>
+        </div>`;
+      }).join("");
+    }
+
+    const qList = Array.isArray(d.cluster_queue) ? d.cluster_queue : [];
+    const qBox = document.getElementById("cluster-queue-list");
+    qBox.innerHTML = qList.length ? qList.map((q, idx) => `<div class="ov-guild-row">
+      <div><div class="ov-g-title">Queue #${idx+1} · Guild <span class="mono">${esc(q.guild_id)}</span></div><div class="ov-g-sub">${esc(q.region||"IND")} · ${q.count||4} bots · ${esc((q.source||"api").toUpperCase())}</div></div>
+      <div class="ov-g-right"><span class="guild-status waiting"><i></i>Waiting</span><button type="button" class="g-stop-btn" style="margin:0" onclick="removeClusterQueueItem('${escAttr(q.id||"")}',${idx})">Remove</button></div>
+    </div>`).join("") : `<div class="empty-groups"><div class="t1">Global queue is empty</div></div>`;
+  }catch(_){}
+}
+
+async function addClusterNode(){
+  const name = document.getElementById("cl-node-name")?.value.trim() || "";
+  const url = document.getElementById("cl-node-url")?.value.trim() || "";
+  const key = document.getElementById("cl-node-key")?.value.trim() || "";
+  const maxG = Math.max(0, parseInt(document.getElementById("cl-node-max")?.value || "0", 10) || 0);
+  const st = document.getElementById("cl-add-status");
+  if(!url || !key){ toast("Server URL aur Node API Key dono daalo", "error"); return; }
+  const btn = document.getElementById("cl-add-btn");
+  if(btn) btn.disabled = true;
+  try{
+    const r = await fetch("/api/cluster/nodes/add", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({name, base_url:url, api_key:key, max_guilds:maxG})});
+    const d = await r.json();
+    if(d.ok){
+      document.getElementById("cl-node-name").value = "";
+      document.getElementById("cl-node-url").value = "";
+      document.getElementById("cl-node-key").value = "";
+      if(st) st.textContent = d.node && d.node.online ? `Connected! Slots ${d.node.running_guilds}/${d.node.max_guilds}` : `Added (${d.node?.error || "Check URL/Key"})`;
+      toast("Cluster server added", "success");
+      loadClusterTab(false);
+    } else toast(d.error || "Failed to add server", "error");
+  }catch(_){ toast("Network error", "error"); }
+  finally{ if(btn) btn.disabled = false; }
+}
+
+async function toggleClusterNode(id, enabled){
+  try{
+    const r = await fetch("/api/cluster/nodes/update", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({id, enabled})});
+    const d = await r.json();
+    if(d.ok){ toast(enabled ? "Server enabled" : "Server disabled", "info"); loadClusterTab(true); }
+    else toast(d.error || "Update failed", "error");
+  }catch(_){ toast("Network error", "error"); }
+}
+
+async function editClusterNodeMax(id, curVal){
+  const valStr = window.prompt("Max concurrent guilds for this server (0 = Auto read from server):", String(curVal || 0));
+  if(valStr === null) return;
+  const max_guilds = Math.max(0, parseInt(valStr, 10) || 0);
+  try{
+    const r = await fetch("/api/cluster/nodes/update", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({id, max_guilds})});
+    const d = await r.json();
+    if(d.ok){ toast(`Node max guilds set to ${max_guilds || "Auto"}`, "success"); loadClusterTab(false); }
+    else toast(d.error || "Update failed", "error");
+  }catch(_){ toast("Network error", "error"); }
+}
+
+async function deleteClusterNode(id, name){
+  if(!(await uiConfirm({eyebrow:"Cluster Node", title:"Remove Server?", meta:name, message:"Remove this server from cluster routing?", confirmText:"Remove", danger:true}))) return;
+  try{
+    const r = await fetch("/api/cluster/nodes/delete", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({id})});
+    const d = await r.json();
+    if(d.ok){ toast("Server removed", "info"); loadClusterTab(false); }
+    else toast(d.error || "Remove failed", "error");
+  }catch(_){ toast("Network error", "error"); }
+}
+
+async function launchOnCluster(){
+  const gid = document.getElementById("cl-launch-guild")?.value.trim() || "";
+  const region = document.getElementById("cl-launch-region")?.value || "IND";
+  const bio = document.getElementById("cl-launch-bio")?.value.trim() || "";
+  const guest = document.getElementById("cl-launch-guest")?.value.trim() || "";
+  const timerRaw = document.getElementById("cl-launch-timer")?.value.trim() || "";
+  const st = document.getElementById("cl-launch-status");
+  if(!gid || !/^\d+$/.test(gid)){ toast("Valid numeric Guild ID daalo", "error"); return; }
+  const payload = {guild_id:gid, count:4, region};
+  if(bio) payload.bio_prefix = bio;
+  if(guest) payload.guest_prefix = guest;
+  if(timerRaw !== "") payload.timer_minutes = Math.max(0, parseInt(timerRaw, 10) || 0);
+  const btn = document.getElementById("cl-launch-btn");
+  if(btn) btn.disabled = true;
+  try{
+    const r = await fetch("/api/cluster/launch", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)});
+    const d = await r.json();
+    if(d.ok){
+      const msg = d.cluster_queued ? `All servers full · Queued (#${d.queue_position})` : `Routed to ${d.routed_to?.node_name || "node"} (${d.routed_to?.slots_after || ""})`;
+      if(st) st.textContent = msg;
+      toast(msg, d.cluster_queued ? "info" : "success");
+      document.getElementById("cl-launch-guild").value = "";
+      loadClusterTab(true);
+    } else {
+      if(st) st.textContent = d.error || "Launch failed";
+      toast(d.error || "Launch failed", "error");
+    }
+  }catch(_){ toast("Network error", "error"); }
+  finally{ if(btn) btn.disabled = false; }
+}
+
+async function stopClusterGuild(){
+  const gid = document.getElementById("cl-launch-guild")?.value.trim() || "";
+  if(!gid){ toast("Enter Guild ID to stop", "error"); return; }
+  try{
+    const r = await fetch("/api/cluster/stop", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({guild_id:gid})});
+    const d = await r.json();
+    if(d.ok){
+      toast(`Stopped on ${(d.stopped_nodes||[]).length} node(s), removed ${d.removed_from_queue||0} from queue`, "info");
+      loadClusterTab(true);
+    } else toast(d.error || "Stop failed", "error");
+  }catch(_){ toast("Network error", "error"); }
+}
+
+async function removeClusterQueueItem(qid, idx){
+  try{
+    const r = await fetch("/api/cluster/queue/remove", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(qid ? {id:qid} : {index:idx})});
+    const d = await r.json();
+    if(d.ok){ toast("Removed from global queue", "info"); loadClusterTab(false); }
+  }catch(_){}
+}
+
 async function loadApiDocs(){
   loadApiKeys();
   const box = document.getElementById("api-docs-routes");

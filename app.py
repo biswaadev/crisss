@@ -76,6 +76,7 @@ import reqClan_pb2
 import infoClan_pb2
 from message_ids import MESSAGE_ID_TO_NAME
 from guest_generator import AccountGenerator, build_login_and_data_payloads
+from cluster_router import cluster_router
 
 # ==================== CONFIGURATION ====================
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -5182,37 +5183,42 @@ async def api_v1_launch(request):
     except Exception:
         body = {}
 
+async def _consume_v1_api_key(request, body: Optional[dict] = None, count_launch: bool = True) -> Tuple[Optional[dict], Optional[aiohttp.web.Response]]:
     raw_key = _extract_raw_api_key(request, body if isinstance(body, dict) else None)
     if not raw_key:
-        return aiohttp.web.json_response(
+        return None, aiohttp.web.json_response(
             {"ok": False, "error": "API key required (pass X-API-Key header, Authorization: Bearer <key>, or api_key)"},
             status=401,
         )
     found = _find_api_key_record(raw_key)
     if not found:
-        return aiohttp.web.json_response({"ok": False, "error": "Invalid API key"}, status=401)
+        return None, aiohttp.web.json_response({"ok": False, "error": "Invalid API key"}, status=401)
     kid, rec = found
     if not rec.get("active", True):
-        return aiohttp.web.json_response({"ok": False, "error": "API key is disabled"}, status=403)
+        return None, aiohttp.web.json_response({"ok": False, "error": "API key is disabled"}, status=403)
 
-    if not isinstance(body, dict) or not body:
-        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
-
-    parsed, err_resp = _parse_launch_payload(body)
-    if err_resp:
-        return err_resp
+    if not count_launch:
+        limit = int(rec.get("launch_limit", 0) or 0)
+        used = int(rec.get("launches_used", 0) or 0)
+        return {
+            "id": kid,
+            "name": str(rec.get("name") or "API Key"),
+            "launch_limit": limit,
+            "launches_used": used,
+            "launches_remaining": max(0, limit - used) if limit > 0 else None,
+        }, None
 
     async with bot_state._api_key_lock:
         keys = _load_api_keys()
         cur = keys.get(kid)
         if not cur:
-            return aiohttp.web.json_response({"ok": False, "error": "Invalid API key"}, status=401)
+            return None, aiohttp.web.json_response({"ok": False, "error": "Invalid API key"}, status=401)
         if not cur.get("active", True):
-            return aiohttp.web.json_response({"ok": False, "error": "API key is disabled"}, status=403)
+            return None, aiohttp.web.json_response({"ok": False, "error": "API key is disabled"}, status=403)
         limit = int(cur.get("launch_limit", 0) or 0)
         used = int(cur.get("launches_used", 0) or 0)
         if limit > 0 and used >= limit:
-            return aiohttp.web.json_response({
+            return None, aiohttp.web.json_response({
                 "ok": False,
                 "error": f"Launch limit reached for API key '{cur.get('name', 'API Key')}' ({used}/{limit})",
                 "launches_used": used,
@@ -5222,34 +5228,54 @@ async def api_v1_launch(request):
         cur["last_used_at"] = time.time()
         keys[kid] = cur
         _save_api_keys(keys)
-        key_name = str(cur.get("name") or "API Key")
         new_used = cur["launches_used"]
+        return {
+            "id": kid,
+            "name": str(cur.get("name") or "API Key"),
+            "launch_limit": limit,
+            "launches_used": new_used,
+            "launches_remaining": max(0, limit - new_used) if limit > 0 else None,
+        }, None
+
+
+async def api_v1_launch(request):
+    """Public/client API to launch (or queue) bots. Requires an active API key & respects launch_limit."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+
+    if not isinstance(body, dict) or not body:
+        key_meta, err_resp = await _consume_v1_api_key(request, None, count_launch=False)
+        if err_resp:
+            return err_resp
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+
+    parsed, err_resp = _parse_launch_payload(body)
+    if err_resp:
+        _, auth_err = await _consume_v1_api_key(request, body, count_launch=False)
+        return auth_err or err_resp
+
+    key_meta, err_resp = await _consume_v1_api_key(request, body, count_launch=True)
+    if err_resp:
+        return err_resp
 
     response_data = await enqueue_or_launch_guild(
         parsed["guild_id"], parsed["count"], parsed["region"],
         parsed["bio_prefix"], parsed["guest_prefix"], parsed["timer_minutes"], "api"
     )
-    response_data["api_key_name"] = key_name
-    response_data["launches_used"] = new_used
-    response_data["launch_limit"] = limit
-    response_data["launches_remaining"] = max(0, limit - new_used) if limit > 0 else None
+    response_data["api_key_name"] = key_meta["name"]
+    response_data["launches_used"] = key_meta["launches_used"]
+    response_data["launch_limit"] = key_meta["launch_limit"]
+    response_data["launches_remaining"] = key_meta["launches_remaining"]
     return aiohttp.web.json_response(response_data)
 
 
 async def api_v1_info(request):
     """Return read-only runtime and guild information (requires valid active API key)."""
-    raw_key = _extract_raw_api_key(request)
-    if not raw_key:
-        return aiohttp.web.json_response(
-            {"ok": False, "error": "API key required (pass X-API-Key header, Authorization: Bearer <key>, or api_key)"},
-            status=401,
-        )
-    found = _find_api_key_record(raw_key)
-    if not found:
-        return aiohttp.web.json_response({"ok": False, "error": "Invalid API key"}, status=401)
-    kid, rec = found
-    if not rec.get("active", True):
-        return aiohttp.web.json_response({"ok": False, "error": "API key is disabled"}, status=403)
+    key_meta, err_resp = await _consume_v1_api_key(request, None, count_launch=False)
+    if err_resp:
+        return err_resp
 
     stats_response = await api_stats(request)
     try:
@@ -5257,19 +5283,182 @@ async def api_v1_info(request):
     except Exception:
         stats = {}
 
-    limit = int(rec.get("launch_limit", 0) or 0)
-    used = int(rec.get("launches_used", 0) or 0)
+    run_ids = sorted(get_running_guild_ids())
     return aiohttp.web.json_response({
         "ok": True,
         "api_key": {
-            "name": str(rec.get("name") or "API Key"),
-            "launch_limit": limit,
-            "launches_used": used,
-            "launches_remaining": max(0, limit - used) if limit > 0 else None,
+            "name": key_meta["name"],
+            "launch_limit": key_meta["launch_limit"],
+            "launches_used": key_meta["launches_used"],
+            "launches_remaining": key_meta["launches_remaining"],
         },
+        "running_guilds": len(run_ids),
+        "running_guild_ids": run_ids,
+        "max_concurrent_guilds": bot_state.max_concurrent_guilds,
+        "queued": len(bot_state.guild_queue),
         "stats": stats,
         "teams": load_all_team_files(),
     })
+
+
+async def api_v1_stop(request):
+    """Stop a running guild or group via API key."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    key_meta, err_resp = await _consume_v1_api_key(request, body if isinstance(body, dict) else None, count_launch=False)
+    if err_resp:
+        return err_resp
+    if not isinstance(body, dict):
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    group_id = str(body.get("group_id") or "").strip()
+    clan_id = str(body.get("clan_id") or body.get("guild_id") or "").strip()
+    if not group_id and not clan_id:
+        return aiohttp.web.json_response({"ok": False, "error": "group_id or guild_id required"}, status=400)
+    res = await _stop_guild_or_group_internal(group_id, clan_id)
+    return aiohttp.web.json_response(res)
+
+
+# ==================== CLUSTER ROUTER APIs (1-API MULTI-SERVER) ====================
+async def api_v1_cluster_launch(request):
+    """Unified 1-API endpoint that distributes launches across connected servers by free slots."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict) or not body:
+        _, auth_err = await _consume_v1_api_key(request, None, count_launch=False)
+        return auth_err or aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+
+    parsed, err_resp = _parse_launch_payload(body)
+    if err_resp:
+        _, auth_err = await _consume_v1_api_key(request, body, count_launch=False)
+        return auth_err or err_resp
+
+    key_meta, auth_err = await _consume_v1_api_key(request, body, count_launch=True)
+    if auth_err:
+        return auth_err
+
+    target_node = str(body.get("target_node_id") or "").strip() or None
+    res = await cluster_router.cluster_launch(parsed, source="api", target_node_id=target_node)
+    if res.get("ok"):
+        bot_state.record_launch_request(parsed["guild_id"], parsed["count"], parsed["region"], res, "api")
+        res["api_key_name"] = key_meta["name"]
+        res["launches_used"] = key_meta["launches_used"]
+        res["launch_limit"] = key_meta["launch_limit"]
+        res["launches_remaining"] = key_meta["launches_remaining"]
+        return aiohttp.web.json_response(res)
+    return aiohttp.web.json_response(res, status=503)
+
+
+async def api_v1_cluster_status(request):
+    _, auth_err = await _consume_v1_api_key(request, None, count_launch=False)
+    if auth_err:
+        return auth_err
+    force = request.rel_url.query.get("refresh") in ("1", "true", "yes")
+    return aiohttp.web.json_response(await cluster_router.get_cluster_status(force=force))
+
+
+async def api_v1_cluster_stop(request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    _, auth_err = await _consume_v1_api_key(request, body if isinstance(body, dict) else None, count_launch=False)
+    if auth_err:
+        return auth_err
+    gid = str((body or {}).get("guild_id") or (body or {}).get("clan_id") or "").strip()
+    if not gid:
+        return aiohttp.web.json_response({"ok": False, "error": "guild_id is required"}, status=400)
+    return aiohttp.web.json_response(await cluster_router.cluster_stop(gid))
+
+
+async def api_cluster_nodes_list(request):
+    force = request.rel_url.query.get("refresh") in ("1", "true", "yes")
+    return aiohttp.web.json_response(await cluster_router.get_cluster_status(force=force))
+
+
+async def api_cluster_nodes_add(request):
+    try:
+        body = await request.json()
+        node = await cluster_router.add_node(
+            name=str(body.get("name") or ""),
+            base_url=str(body.get("base_url") or body.get("url") or ""),
+            api_key=str(body.get("api_key") or ""),
+            max_guilds=int(body.get("max_guilds") or 0),
+            enabled=bool(body.get("enabled", True)),
+        )
+        snap = await cluster_router.fetch_node_status(node, force=True)
+        return aiohttp.web.json_response({"ok": True, "node": snap})
+    except ValueError as ve:
+        return aiohttp.web.json_response({"ok": False, "error": str(ve)}, status=400)
+    except Exception as e:
+        return aiohttp.web.json_response({"ok": False, "error": str(e)}, status=400)
+
+
+async def api_cluster_nodes_update(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    nid = str(body.get("id") or "").strip()
+    if not nid:
+        return aiohttp.web.json_response({"ok": False, "error": "Node id required"}, status=400)
+    updated = await cluster_router.update_node(nid, body)
+    if not updated:
+        return aiohttp.web.json_response({"ok": False, "error": "Node not found"}, status=404)
+    snap = await cluster_router.fetch_node_status(updated, force=True)
+    return aiohttp.web.json_response({"ok": True, "node": snap})
+
+
+async def api_cluster_nodes_delete(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    nid = str(body.get("id") or "").strip()
+    if not nid:
+        return aiohttp.web.json_response({"ok": False, "error": "Node id required"}, status=400)
+    ok = await cluster_router.delete_node(nid)
+    return aiohttp.web.json_response({"ok": ok, "deleted": nid} if ok else {"ok": False, "error": "Node not found"}, status=200 if ok else 404)
+
+
+async def api_cluster_web_launch(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    parsed, err_resp = _parse_launch_payload(body)
+    if err_resp:
+        return err_resp
+    target_node = str(body.get("target_node_id") or "").strip() or None
+    res = await cluster_router.cluster_launch(parsed, source="web", target_node_id=target_node)
+    if res.get("ok"):
+        bot_state.record_launch_request(parsed["guild_id"], parsed["count"], parsed["region"], res, "web")
+    return aiohttp.web.json_response(res, status=200 if res.get("ok") else 503)
+
+
+async def api_cluster_web_stop(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    gid = str(body.get("guild_id") or body.get("clan_id") or "").strip()
+    if not gid:
+        return aiohttp.web.json_response({"ok": False, "error": "guild_id is required"}, status=400)
+    return aiohttp.web.json_response(await cluster_router.cluster_stop(gid))
+
+
+async def api_cluster_queue_remove(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    qid = str(body.get("id") or "").strip()
+    idx = body.get("index")
+    ok = await cluster_router.remove_queue_item(qid, int(idx) if idx is not None else None)
+    return aiohttp.web.json_response({"ok": ok, "queue": cluster_router.load_queue()} if ok else {"ok": False, "error": "Queue item not found"}, status=200 if ok else 404)
 
 
 # ==================== API KEY MANAGEMENT ====================
@@ -5379,8 +5568,12 @@ async def api_keys_delete(request):
 
 # ==================== VERSIONED API & DOCUMENTATION ====================
 API_V1_ROUTES = [
-    ("POST", "/launch", api_v1_launch, "Launch a guild (or queue if slots full); guild_id required, optional bio_prefix, guest_prefix/guest_username, timer_minutes"),
-    ("GET", "/info", api_v1_info, "Read teams, API key usage, and runtime info"),
+    ("POST", "/cluster/launch", api_v1_cluster_launch, "1-API auto-distributor: routes guild launch to whichever cluster server has free slots (or queues globally)"),
+    ("GET", "/cluster/status", api_v1_cluster_status, "Read aggregated running/free slots, node health, and global queue across all cluster servers"),
+    ("POST", "/cluster/stop", api_v1_cluster_stop, "Stop a guild across whichever cluster server is running it (or remove from global queue)"),
+    ("POST", "/launch", api_v1_launch, "Launch a guild on this server (or queue if slots full); optional bio_prefix, guest_prefix, timer_minutes"),
+    ("GET", "/info", api_v1_info, "Read teams, slot counts, API key usage, and runtime info"),
+    ("POST", "/stop", api_v1_stop, "Stop a running guild or squad on this server"),
 ]
 
 
@@ -5394,7 +5587,7 @@ async def api_v1_docs(request):
             "request": None,
             "response": {"ok": True},
         }
-        if path == "/launch":
+        if path in ("/launch", "/cluster/launch"):
             item["request"] = {
                 "guild_id": "3057503429",
                 "count": 4,
@@ -5405,36 +5598,28 @@ async def api_v1_docs(request):
             }
             item["notes"] = (
                 "Optional fields bio_prefix (or bio), guest_prefix (or guest_username), "
-                "and timer_minutes override the saved defaults for this launch. "
-                "If omitted, the panel's saved Bio & Timer defaults are applied automatically."
+                "and timer_minutes override the saved defaults. "
+                + ("Automatically picks the connected server with free capacity." if path == "/cluster/launch" else "Runs on this server.")
             )
             item["response"] = {
                 "ok": True,
                 "status": "launching",
                 "message": "Launching 4 bots for guild 3057503429",
                 "guild_id": "3057503429",
-                "count": 4,
-                "region": "IND",
-                "bio_prefix": "MY CUSTOM BIO",
-                "guest_prefix": "MYBOT",
-                "timer_minutes": 30,
                 "queued": False,
-                "api_key_name": "Client 1",
-                "launches_used": 1,
-                "launch_limit": 10,
-                "launches_remaining": 9,
+                "routed_to": {"node_id": "node_1a2b", "node_name": "Server 2"} if path == "/cluster/launch" else None,
             }
+        elif path in ("/stop", "/cluster/stop"):
+            item["request"] = {"guild_id": "3057503429"}
+        elif path == "/cluster/status":
+            item["response"] = {"ok": True, "online_nodes": 3, "total_max_guilds": 9, "total_running_guilds": 4, "total_free_slots": 5}
         elif path == "/info":
             item["response"] = {
                 "ok": True,
-                "api_key": {
-                    "name": "Client 1",
-                    "launch_limit": 10,
-                    "launches_used": 1,
-                    "launches_remaining": 9,
-                },
-                "stats": {},
-                "teams": [],
+                "running_guilds": 1,
+                "max_concurrent_guilds": 3,
+                "queued": 0,
+                "api_key": {"name": "Client 1", "launch_limit": 10, "launches_used": 1, "launches_remaining": 9},
             }
         route_docs.append(item)
     return aiohttp.web.json_response({
@@ -5595,17 +5780,7 @@ async def api_guild_timers(request):
     })
 
 
-async def api_guild_stop(request):
-    """Manually stop a squad (group_id) or entire guild (clan_id) and mark completed."""
-    try:
-        body = await request.json()
-    except Exception:
-        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
-    group_id = str(body.get("group_id") or "").strip()
-    clan_id = str(body.get("clan_id") or body.get("guild_id") or "").strip()
-    if not group_id and not clan_id:
-        return aiohttp.web.json_response({"ok": False, "error": "group_id or clan_id required"}, status=400)
-
+async def _stop_guild_or_group_internal(group_id: str, clan_id: str) -> dict:
     target_gids = []
     if group_id:
         target_gids.append(group_id)
@@ -5639,15 +5814,28 @@ async def api_guild_stop(request):
     if stopped_groups:
         save_group_timers(bot_state.group_timers)
         await process_guild_queue()
-        return aiohttp.web.json_response({
+        return {
             "ok": True,
             "group_id": stopped_groups[0],
             "stopped_groups": stopped_groups,
             "clan_id": clan_id or bot_state.group_timers[stopped_groups[0]].get("clan_id", ""),
             "running_guilds": count_running_guilds(),
             "queued": len(bot_state.guild_queue),
-        })
-    return aiohttp.web.json_response({"ok": False, "error": "Group or guild not found", "group_id": group_id, "clan_id": clan_id})
+        }
+    return {"ok": False, "error": "Group or guild not found", "group_id": group_id, "clan_id": clan_id}
+
+
+async def api_guild_stop(request):
+    """Manually stop a squad (group_id) or entire guild (clan_id) and mark completed."""
+    try:
+        body = await request.json()
+    except Exception:
+        return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
+    group_id = str(body.get("group_id") or "").strip()
+    clan_id = str(body.get("clan_id") or body.get("guild_id") or "").strip()
+    if not group_id and not clan_id:
+        return aiohttp.web.json_response({"ok": False, "error": "group_id or clan_id required"}, status=400)
+    return aiohttp.web.json_response(await _stop_guild_or_group_internal(group_id, clan_id))
 
 
 @aiohttp.web.middleware
@@ -5726,6 +5914,15 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_post("/api/keys/create", api_keys_create)
     app.router.add_post("/api/keys/update", api_keys_update)
     app.router.add_post("/api/keys/delete", api_keys_delete)
+
+    # Cluster Nodes & Global Queue Dashboard APIs
+    app.router.add_get("/api/cluster/nodes", api_cluster_nodes_list)
+    app.router.add_post("/api/cluster/nodes/add", api_cluster_nodes_add)
+    app.router.add_post("/api/cluster/nodes/update", api_cluster_nodes_update)
+    app.router.add_post("/api/cluster/nodes/delete", api_cluster_nodes_delete)
+    app.router.add_post("/api/cluster/launch", api_cluster_web_launch)
+    app.router.add_post("/api/cluster/stop", api_cluster_web_stop)
+    app.router.add_post("/api/cluster/queue/remove", api_cluster_queue_remove)
 
     app.router.add_get("/api/v1/docs", api_v1_docs)
     for method, path, handler, _summary in API_V1_ROUTES:
@@ -5883,11 +6080,14 @@ async def main():
 
     if bot_state.guild_queue:
         await process_guild_queue()
+    if cluster_router.load_queue():
+        cluster_router.ensure_watcher()
 
     try:
         while True:
             await asyncio.sleep(3600)
     finally:
+        await cluster_router.close()
         squad_pool.shutdown()
 
 
