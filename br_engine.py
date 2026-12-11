@@ -4446,7 +4446,7 @@ async def run_account_worker(ad, label, group_id=None, clan_id=None):
             if t:
                 try:
                     await t
-                except Exception:
+                except (asyncio.CancelledError, Exception):
                     pass
 
 async def account_loop_guest(uid, password, region_override=None, clan_override=None, group_id=None):
