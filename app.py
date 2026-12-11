@@ -338,6 +338,7 @@ class BotState:
         self._queue_lock = asyncio.Lock()
         self._api_key_lock = asyncio.Lock()
         self._timer_tasks: Dict[str, asyncio.Task] = {}
+        self.guild_join_feedback: Dict[str, dict] = {}
 
     def log(self, msg: str, level: str = "info"):
         try:
@@ -3224,8 +3225,11 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             _prog(f"[BIO] Bio prefix application complete.")
 
         # Pre-join Guild immediately while creation JWTs are fresh (workers also verify/retry if needed)
-        if clan_id and str(clan_id).strip().isdigit():
-            _prog(f"[CLAN] Joining Guild {clan_id} ({region}) for {len(accounts)} bots...")
+        cid_str = str(clan_id or "").strip()
+        if cid_str and cid_str.isdigit():
+            fb_rec = {"ok": 0, "fail": 0, "errors": [], "updated_at": time.time()}
+            bot_state.guild_join_feedback[cid_str] = fb_rec
+            _prog(f"[CLAN] Joining Guild {cid_str} ({region}) for {len(accounts)} bots...")
             async def _pre_join_account(idx_b, acc):
                 uid_s = str(acc["uid"])
                 tok_val = acc.get("jwt_token") or acc.get("token")
@@ -3234,16 +3238,22 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 await asyncio.sleep(idx_b * 0.35)
                 ok_j, err_j = await join_clan(
                     tok_val,
-                    str(clan_id).strip(),
+                    cid_str,
                     region=region,
                     server_url=acc.get("server_url"),
                     server_time=int(acc.get("server_time") or time.time()),
                 )
+                fb_rec["updated_at"] = time.time()
                 if ok_j:
-                    br_engine._clan_state_add(f"{uid_s}:{str(clan_id).strip()}")
-                    _prog(f"   [CLAN OK] {uid_s} joined / requested Guild {clan_id}")
+                    fb_rec["ok"] = int(fb_rec.get("ok", 0)) + 1
+                    br_engine._clan_state_add(f"{uid_s}:{cid_str}")
+                    _prog(f"   [CLAN OK] {uid_s} joined / requested Guild {cid_str}")
                 else:
-                    _prog(f"   [CLAN WARN] {uid_s} -> {err_j or 'will retry in worker'}")
+                    fb_rec["fail"] = int(fb_rec.get("fail", 0)) + 1
+                    err_clean = str(err_j or "").strip()
+                    if err_clean and err_clean not in fb_rec["errors"]:
+                        fb_rec["errors"].append(err_clean)
+                    _prog(f"   [CLAN WARN] {uid_s} -> {err_clean or 'will retry in worker'}")
 
             await asyncio.gather(*(_pre_join_account(idx_b, a) for idx_b, a in enumerate(accounts)), return_exceptions=True)
 
@@ -3295,6 +3305,11 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
 
         bot_state.create_meta["stage_text"] = f"Group ready · {len(accounts)}/{count} bots live!"
         _prog(f"[READY] All {len(accounts)} SG BR Rank Glory bots active & matchmaking!")
+        if cid_str and cid_str.isdigit():
+            try:
+                asyncio.create_task(fetch_clan_info_live(cid_str, region=region, force=True))
+            except Exception:
+                pass
         return accounts
 
     except Exception as e:
@@ -3943,6 +3958,98 @@ async def api_start_guild(request):
     return aiohttp.web.json_response({"ok": True, "credits_left": u["credits"]})
 
 
+def _compute_guild_join_warning(
+    cid: str,
+    c_summary: dict,
+    matched_cnt: int,
+    total_bots: int,
+    uptime_seconds: int,
+) -> Optional[Dict[str, Any]]:
+    """Classify why bots failed to join or are missing from a guild for prominent UI alerts."""
+    if total_bots <= 0 or matched_cnt >= total_bots:
+        return None
+
+    fb = bot_state.guild_join_feedback.get(str(cid or "").strip()) or {}
+    raw_errs = [str(e).strip() for e in (fb.get("errors") or []) if str(e).strip()]
+    err_str = "; ".join(raw_errs[:2])
+    err_up = err_str.upper()
+
+    sync_ok = bool(c_summary.get("sync_ok"))
+    approval_method = int(c_summary.get("approval_method") or 0)
+    mem = int(c_summary.get("member_count") or 0)
+    cap = int(c_summary.get("capacity") or 0)
+    reg = str(c_summary.get("region") or "").upper()
+
+    if "NOT_FOUND" in err_up:
+        return {
+            "severity": "error",
+            "code": "GUILD_NOT_FOUND",
+            "title": "GUILD NOT FOUND",
+            "detail": f"Invalid Guild ID or wrong region ({reg or 'IND'}) — Garena returned {err_str}.",
+        }
+    if "FULL" in err_up:
+        slots_txt = f" ({mem}/{cap})" if cap > 0 else ""
+        return {
+            "severity": "error",
+            "code": "GUILD_FULL",
+            "title": f"GUILD FULL{slots_txt}",
+            "detail": "Guild has 0 free slots — bots cannot join until space is freed.",
+        }
+    if "LEVEL" in err_up:
+        return {
+            "severity": "error",
+            "code": "LEVEL_TOO_HIGH",
+            "title": "LEVEL LIMIT TOO HIGH",
+            "detail": f"Guild minimum level is higher than new Lv.2 bots ({err_str}).",
+        }
+    if any(k in err_up for k in ("APPROV", "WAIT_APPLY", "ALREADY_APPLY")):
+        return {
+            "severity": "error",
+            "code": "APPROVAL_REQUIRED",
+            "title": "APPROVAL MODE ON (AUTO-JOIN OFF)",
+            "detail": "Bots sent join requests and are pending approval. Turn ON Auto-Join in Guild settings.",
+        }
+
+    if approval_method == 1:
+        return {
+            "severity": "error",
+            "code": "APPROVAL_REQUIRED",
+            "title": "APPROVAL MODE ON (AUTO-JOIN OFF)",
+            "detail": f"Guild requires manual approval (0 free auto-join; {matched_cnt}/{total_bots} in guild). Turn ON Auto-Join or accept pending requests.",
+        }
+    if cap > 0 and mem >= cap:
+        return {
+            "severity": "error",
+            "code": "GUILD_FULL",
+            "title": f"GUILD FULL ({mem}/{cap})",
+            "detail": f"Guild is at max capacity ({mem}/{cap} members) — free {total_bots - matched_cnt} slot(s) for bots.",
+        }
+
+    if raw_errs and (matched_cnt == 0 or uptime_seconds >= 10):
+        return {
+            "severity": "error",
+            "code": "JOIN_FAILED",
+            "title": f"GUILD JOIN FAILED ({matched_cnt}/{total_bots} IN GUILD)",
+            "detail": f"Join error: {err_str}",
+        }
+
+    if sync_ok and uptime_seconds >= 12 and matched_cnt == 0:
+        return {
+            "severity": "error",
+            "code": "BOTS_NOT_IN_GUILD",
+            "title": f"BOTS NOT IN GUILD (0/{total_bots})",
+            "detail": "Bots are running but NOT inside this guild — check Auto-Join, Level limit, Free slots, or Region.",
+        }
+    if sync_ok and uptime_seconds >= 15 and 0 < matched_cnt < total_bots:
+        return {
+            "severity": "warn",
+            "code": "PARTIAL_JOIN",
+            "title": f"PARTIAL GUILD JOIN ({matched_cnt}/{total_bots})",
+            "detail": f"Only {matched_cnt} of {total_bots} bots joined this guild — check free slots or pending approval.",
+        }
+    return None
+
+
 async def api_teams(request):
     teams = load_all_team_files()
     hist = _load_clan_history()
@@ -4059,6 +4166,7 @@ async def api_teams(request):
             "captain_uid": int(c_data.get("captain_uid", 0) or 0),
             "member_count": int(c_data.get("member_count", 0) or 0),
             "capacity": int(c_data.get("capacity", 55) or 55),
+            "approval_method": int(c_data.get("approval_method", 0) or 0),
             "region": str(c_data.get("region") or reg),
             "total_glory": cur_t,
             "weekly_glory": cur_w,
@@ -4076,19 +4184,46 @@ async def api_teams(request):
         }
 
         matched_cnt = sum(1 for b in bots_live if b.get("in_guild"))
+        uptime_s = max(1, int(now - max(float(t.get("created_at") or bot_state.start_time), bot_state.start_time)))
+        sq_warn = _compute_guild_join_warning(cid, c_summary, matched_cnt, len(bots_live), uptime_s)
         t_copy["group_id"] = squad_gid
         t_copy["clan_name"] = c_summary["clan_name"]
         t_copy["clan_info"] = c_summary
         t_copy["group_glory"] = group_member_glory
         t_copy["group_glory_gained"] = group_member_gained
         t_copy["guild_members_matched"] = matched_cnt
+        t_copy["join_warning"] = sq_warn
         t_copy["bots_live"] = bots_live
         t_copy["alive_bots"] = alive
         t_copy["active_matches"] = active_matches
         t_copy["matches_played"] = matches_played
         t_copy["total_gained_exp"] = total_exp_gained
-        t_copy["uptime_seconds"] = max(1, int(now - max(float(t.get("created_at") or bot_state.start_time), bot_state.start_time)))
+        t_copy["uptime_seconds"] = uptime_s
         enriched.append(t_copy)
+
+    # Compute guild-level join_warning across all squads of each guild
+    by_guild_warn: Dict[str, Dict[str, Any]] = {}
+    for row in enriched:
+        rcid = str(row.get("clan_id") or "")
+        if not rcid:
+            continue
+        agg = by_guild_warn.setdefault(rcid, {
+            "matched": 0,
+            "total": 0,
+            "uptime": 1,
+            "summary": row.get("clan_info") or {},
+        })
+        agg["matched"] += int(row.get("guild_members_matched") or 0)
+        agg["total"] += len(row.get("bots_live") or [])
+        agg["uptime"] = max(agg["uptime"], int(row.get("uptime_seconds") or 1))
+    guild_warn_map: Dict[str, Optional[dict]] = {
+        rcid: _compute_guild_join_warning(rcid, a["summary"], a["matched"], a["total"], a["uptime"])
+        for rcid, a in by_guild_warn.items()
+    }
+    for row in enriched:
+        rcid = str(row.get("clan_id") or "")
+        if isinstance(row.get("clan_info"), dict):
+            row["clan_info"]["join_warning"] = guild_warn_map.get(rcid)
 
     for cid, reg in stale_clans:
         try:
@@ -4545,6 +4680,7 @@ def _extract_guild_main_info(raw_bytes: bytes, cid: str, default_region: str) ->
                     "level": int(gi.clanLevel or 1),
                     "capacity": int(gi.capacity or 55),
                     "member_count": int(gi.memberNum or 0),
+                    "approval_method": int(getattr(gi, "approvalMethod", 0) or 0),
                     "slogan": str(gi.slogan or gi.description or ""),
                     "region": str(gi.region or default_region or "BD"),
                     "honor_points": int(gi.honorPoints or 0),
@@ -4650,6 +4786,7 @@ async def fetch_clan_info_live(clan_id: str, region: str = "BD", force: bool = F
         info_res.setdefault("level", 1)
         info_res.setdefault("capacity", 55)
         info_res.setdefault("member_count", 0)
+        info_res.setdefault("approval_method", 0)
         info_res.setdefault("slogan", "")
         info_res.setdefault("region", str(region or "BD").upper())
         info_res.setdefault("honor_points", 0)
