@@ -1919,42 +1919,48 @@ async function loadBots(){
 
 function _resolveGloryMetrics(cInfo, groupGlorySum, groupGainedSum){
   const curT = Number((cInfo && cInfo.total_glory) || 0);
+  const initT = Number((cInfo && cInfo.initial_total_glory) || 0);
   const curW = Number((cInfo && cInfo.weekly_glory) || 0);
+  let initW = Number((cInfo && cInfo.initial_weekly_glory) || 0);
+  if(initW <= 0 && initT > 0 && curT >= initT) initW = (curT === curW) ? initT : Math.max(0, curW - (curT - initT));
   const botsGlory = Number((cInfo && cInfo.bots_glory) !== undefined ? cInfo.bots_glory : (groupGlorySum || 0));
   const botsGained = Number((cInfo && cInfo.bots_gained) !== undefined ? cInfo.bots_gained : (groupGainedSum || 0));
-  const botsBaseline = Math.max(0, botsGlory - botsGained);
+  const isTotalMode = !(curW > 0);
+  const dispInit = isTotalMode ? initT : (initW || initT);
+  const dispCur = isTotalMode ? curT : (curW || curT);
   return {
-    curT, curW,
-    botsGlory, botsGained, botsBaseline,
-    dispInit: botsBaseline,
-    dispCur: botsGlory,
+    curT, initT, curW, initW,
+    botsGlory, botsGained,
+    isTotalMode,
+    dispInit,
+    dispCur,
     dispGain: botsGained,
-    chartTitle: "Launched Bots Glory Mountain",
-    curLabel: "Bots Glory",
+    chartTitle: isTotalMode ? "Clan Glory Mountain" : "Weekly Glory Mountain",
+    curLabel: isTotalMode ? "Total Glory" : "Current Weekly",
     gainLabel: "Bots Total Gained",
-    nowLabel: "Bots Now"
+    nowLabel: isTotalMode ? "Total Now" : "Weekly Now"
   };
 }
 
 function renderGloryChartCard(cid, cInfo, groupGlorySum, groupGainedSum, matchesDoneSum, activeMatchesSum, squadCount){
   const m = _resolveGloryMetrics(cInfo, groupGlorySum, groupGainedSum);
   const histPts = Array.isArray(cInfo && cInfo.history) ? cInfo.history : [];
-  const maxBar = Math.max(m.dispCur, m.dispGain, m.dispInit, 1);
+  const maxBar = Math.max(m.dispCur, m.dispInit, m.botsGlory, 1);
   const initPct = Math.min(100, Math.round((m.dispInit / maxBar) * 100));
   const curPct = Math.min(100, Math.round((m.dispCur / maxBar) * 100));
-  const gainPct = Math.min(100, Math.max(m.dispGain > 0 ? 5 : 0, Math.round((m.dispGain / maxBar) * 100)));
-  let vals = histPts.map(p => Number(p.bots_gained !== undefined ? p.bots_gained : (p.bots_glory !== undefined ? p.bots_glory : (p.weekly_gained || 0))));
+  const gainPct = m.dispCur > 0 ? Math.min(100, Math.max(m.dispGain > 0 ? 5 : 0, Math.round((m.dispGain / maxBar) * 100))) : 0;
+  let vals = histPts.map(p => Number(m.isTotalMode ? (p.total_glory || 0) : (p.weekly_glory || 0)));
   let labels = histPts.map(p => p.time || "");
-  if(vals.length < 2){ vals = [0, Math.round(m.dispGain / 2), m.dispGain]; labels = ["Launch", "Live", "Now"]; }
+  if(vals.length < 2){ vals = [m.dispInit, Math.round((m.dispInit + m.dispCur)/2), m.dispCur]; labels = ["Start", "Live", "Now"]; }
   const minV = Math.min(...vals), maxV = Math.max(...vals, minV + 1), W = 520, H = 110, PX = 8, PY = 10, BH = H - 8;
   const pts = vals.map((v, idx) => [PX + (idx / Math.max(1, vals.length - 1)) * (W - PX * 2), BH - ((v - minV) / (maxV - minV)) * (BH - PY)]);
   const {line, area} = smoothMountainPaths(pts, BH);
   const gradId = "gg-" + String(cid).replace(/[^a-z0-9]/gi, "");
   return `<div class="glory-chart-card">
-    <div class="gcc-head"><div class="gcc-title"><i class="fa-solid fa-mountain"></i> ${m.chartTitle}</div><span class="mono" style="font-size:11px;color:var(--color-text-secondary)">Clan Total: ${m.curT.toLocaleString()} · Weekly: ${m.curW.toLocaleString()}</span></div>
-    <div class="gcc-kpis"><div class="gcc-kpi"><div class="l">Pre-Launch Base</div><div class="v">${m.dispInit.toLocaleString()}</div></div><div class="gcc-kpi"><div class="l">${m.curLabel}</div><div class="v gold">${m.dispCur.toLocaleString()}</div></div><div class="gcc-kpi"><div class="l">${m.gainLabel} (${squadCount||1} grp)</div><div class="v up">+${m.dispGain.toLocaleString()}</div></div></div>
+    <div class="gcc-head"><div class="gcc-title"><i class="fa-solid fa-mountain"></i> ${m.chartTitle}</div><span class="mono" style="font-size:11px;color:var(--color-text-secondary)">Started Total: ${m.initT.toLocaleString()} · Wk: ${m.initW.toLocaleString()} | Now Total: ${m.curT.toLocaleString()} · Wk: ${m.curW.toLocaleString()}</span></div>
+    <div class="gcc-kpis"><div class="gcc-kpi"><div class="l">Started Glory (Pre)</div><div class="v">${m.dispInit.toLocaleString()}</div></div><div class="gcc-kpi"><div class="l">${m.curLabel}</div><div class="v gold">${m.dispCur.toLocaleString()}</div></div><div class="gcc-kpi"><div class="l">${m.gainLabel} (${squadCount||1} grp)</div><div class="v up">+${m.dispGain.toLocaleString()}</div></div></div>
     <div class="gcc-bars">
-      <div class="gcc-bar-row"><span class="lbl">Bot Baseline</span><div class="gcc-bar-track"><div class="gcc-bar-fill" style="width:${initPct}%;background:var(--color-text-secondary)"></div></div><span class="num">${m.dispInit.toLocaleString()}</span></div>
+      <div class="gcc-bar-row"><span class="lbl">Was (Pre-Start)</span><div class="gcc-bar-track"><div class="gcc-bar-fill" style="width:${initPct}%;background:var(--color-text-secondary)"></div></div><span class="num">${m.dispInit.toLocaleString()}</span></div>
       <div class="gcc-bar-row"><span class="lbl">${m.nowLabel}</span><div class="gcc-bar-track"><div class="gcc-bar-fill" style="width:${curPct}%;background:var(--color-warning)"></div></div><span class="num">${m.dispCur.toLocaleString()}</span></div>
       <div class="gcc-bar-row"><span class="lbl">+Bots Gained</span><div class="gcc-bar-track"><div class="gcc-bar-fill" style="width:${gainPct}%;background:var(--color-success)"></div></div><span class="num" style="color:var(--color-text-success)">+${m.dispGain.toLocaleString()}</span></div>
     </div>
@@ -1965,7 +1971,7 @@ function renderGloryChartCard(cid, cInfo, groupGlorySum, groupGainedSum, matches
         <path d="${line}" fill="none" stroke="#6d9cfe" stroke-width="2.4" stroke-linecap="round"/>
         <circle cx="${pts[pts.length-1][0].toFixed(1)}" cy="${pts[pts.length-1][1].toFixed(1)}" r="4" fill="#64af4c"/>
       </svg>
-      <div class="mountain-axis-row"><span>${esc(labels[0]||"Launch")}</span><span>Matches: ${matchesDoneSum} done · ${activeMatchesSum} live</span><span>${esc(labels[labels.length-1]||"Now")}</span></div>
+      <div class="mountain-axis-row"><span>${esc(labels[0]||"Start")}</span><span>Matches: ${matchesDoneSum} done · ${activeMatchesSum} live</span><span>${esc(labels[labels.length-1]||"Now")}</span></div>
     </div>
   </div>`;
 }
@@ -1976,6 +1982,7 @@ function renderClanBundleParts(cid, clanTeams, accs, logs, statsData){
   const clanName = cInfo.clan_name || first.clan_name || ("Guild " + cid), region = String(cInfo.region || first.region || "BD").toUpperCase();
   const lv = Number(cInfo.level || 1), slogan = cInfo.slogan || "", membersNum = Number(cInfo.member_count || 0), capacity = Number(cInfo.capacity || 55);
   const captainUid = cInfo.captain_uid ? String(cInfo.captain_uid) : "—", clanTotalGlory = Number(cInfo.total_glory || 0), clanWeeklyGlory = Number(cInfo.weekly_glory || 0);
+  const initTotalGlory = Number(cInfo.initial_total_glory || 0), initWeeklyGlory = Number(cInfo.initial_weekly_glory || 0);
   let groupGlorySum = 0, groupGainedSum = 0, matchesDoneSum = 0, activeMatchesSum = 0, maxUptimeSec = 1;
   const grpNodes = clanTeams.map(t => {
     const gid = String(t.group_id || t.clan_id || cid), gg = Number(t.group_glory || 0), gGain = Number(t.group_glory_gained || 0);
@@ -2004,7 +2011,7 @@ function renderClanBundleParts(cid, clanTeams, accs, logs, statsData){
       </div></div>
     </div></div>
     <div class="ch-bot-metrics">
-      <div class="ch-big-glory"><div class="lbl">Bots Total Gained (${clanTeams.length} group${clanTeams.length>1?"s":""})</div><div class="val" style="color:var(--color-text-success)">+${totalBotsGained.toLocaleString()}</div><div class="sub">Bots Glory: ${totalBotsGlory.toLocaleString()} · Guild Weekly: ${clanWeeklyGlory.toLocaleString()} (Total ${clanTotalGlory.toLocaleString()})</div></div>
+      <div class="ch-big-glory"><div class="lbl">Clan total glory (live guild · Pre-start ${initTotalGlory.toLocaleString()})</div><div class="val">${clanTotalGlory.toLocaleString()}</div><div class="sub">Weekly: ${clanWeeklyGlory.toLocaleString()} (Start: ${initWeeklyGlory.toLocaleString()}) · Bots Glory: ${totalBotsGlory.toLocaleString()} · Bots Gained +${totalBotsGained.toLocaleString()}</div></div>
       <div class="ch-right-stats">
         <div class="ch-rstat"><div class="l"><i class="fa-solid fa-users"></i> Members</div><div class="v">${membersNum}/${capacity}</div></div>
         <div class="ch-rstat"><div class="l"><i class="fa-solid fa-crown"></i> Captain</div><div class="v">${esc(captainUid)}</div></div>

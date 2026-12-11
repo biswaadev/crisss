@@ -2878,20 +2878,118 @@ def _create_clan_payload(clan_id):
     except Exception:
         return None
 
-async def join_clan(jwt_token, clan_id, region_hint=None, server_url=None):
+def _decode_clan_error_text(raw_bytes: bytes) -> str:
+    if not raw_bytes:
+        return ""
+    try:
+        txt = raw_bytes.decode("utf-8", errors="ignore").strip()
+        clean = "".join(ch for ch in txt if ch.isprintable()).strip()
+        if clean:
+            return clean[:120]
+    except Exception:
+        pass
+    return raw_bytes.hex()[:80]
+
+
+def _clan_state_read() -> set:
+    try:
+        if os.path.exists(CLAN_STATE_FILE):
+            with open(CLAN_STATE_FILE, "r", encoding="utf-8") as cf:
+                data = json.load(cf)
+                if isinstance(data, list):
+                    return {str(x) for x in data}
+    except Exception:
+        pass
+    return set()
+
+
+def _clan_state_add(key: str) -> None:
+    if not key:
+        return
+    with _clan_file_lock:
+        try:
+            import fcntl as _fcntl
+        except ImportError:
+            _fcntl = None
+        lock_fp = CLAN_STATE_FILE + ".lock"
+        lf = None
+        try:
+            if _fcntl:
+                lf = open(lock_fp, "w", encoding="utf-8")
+                _fcntl.flock(lf.fileno(), _fcntl.LOCK_EX)
+            done = _clan_state_read()
+            if key not in done:
+                done.add(key)
+                _atomic_write_json_sync(CLAN_STATE_FILE, json.dumps(sorted(done)))
+        except Exception:
+            pass
+        finally:
+            if lf:
+                try:
+                    if _fcntl:
+                        _fcntl.flock(lf.fileno(), _fcntl.LOCK_UN)
+                    lf.close()
+                except Exception:
+                    pass
+
+
+def _clan_is_permanent_err(err: str) -> bool:
+    up = str(err or "").upper()
+    return any(k in up for k in ("CLAN_IS_FULL", "CLAN_NOT_FOUND", "LEVEL", "VERIFY", "APPROVAL", "NO_PERMISSION", "BANNED"))
+
+
+async def join_clan(jwt_token, clan_id, region_hint=None, server_url=None, server_time=0):
     try:
         region = (str(region_hint or '').strip() or _get_region_from_jwt(jwt_token)).upper()
-        base_url = _normalize_server_url(server_url or _get_region_url(region), region)
+        primary_url = _normalize_server_url(server_url or _get_region_url(region), region)
+        urls = [primary_url]
+        reg_url = _get_region_url(region)
+        if reg_url and reg_url not in urls:
+            urls.append(reg_url)
+        if region == "IND" and "https://client.ind.freefiremobile.com" not in urls:
+            urls.append("https://client.ind.freefiremobile.com")
         payload = _create_clan_payload(clan_id)
         if not payload:
-            return (False, bytes([_x ^ 83 for _x in [35, 50, 42, 63, 60, 50, 55, 115, 49, 38, 58, 63, 55, 115, 53, 50, 58, 63, 54, 55]]).decode('utf-8'))
-        hdrs = {bytes([_x ^ 83 for _x in [22, 43, 35, 54, 48, 39]]).decode('utf-8'): bytes([_x ^ 83 for _x in [98, 99, 99, 126, 48, 60, 61, 39, 58, 61, 38, 54]]).decode('utf-8'), bytes([_x ^ 83 for _x in [18, 38, 39, 59, 60, 33, 58, 41, 50, 39, 58, 60, 61]]).decode('utf-8'): f'Bearer {jwt_token}', bytes([_x ^ 83 for _x in [11, 126, 6, 61, 58, 39, 42, 126, 5, 54, 33, 32, 58, 60, 61]]).decode('utf-8'): bytes([_x ^ 83 for _x in [97, 99, 98, 107, 125, 103, 125, 98, 97, 53, 98]]).decode('utf-8'), bytes([_x ^ 83 for _x in [11, 126, 20, 18]]).decode('utf-8'): bytes([_x ^ 83 for _x in [37, 98, 115, 98]]).decode('utf-8'), bytes([_x ^ 83 for _x in [1, 54, 63, 54, 50, 32, 54, 5, 54, 33, 32, 58, 60, 61]]).decode('utf-8'): bytes([_x ^ 83 for _x in [28, 17, 102, 102]]).decode('utf-8'), bytes([_x ^ 83 for _x in [16, 60, 61, 39, 54, 61, 39, 126, 7, 42, 35, 54]]).decode('utf-8'): bytes([_x ^ 83 for _x in [50, 35, 35, 63, 58, 48, 50, 39, 58, 60, 61, 124, 60, 48, 39, 54, 39, 126, 32, 39, 33, 54, 50, 62]]).decode('utf-8'), bytes([_x ^ 83 for _x in [6, 32, 54, 33, 126, 18, 52, 54, 61, 39]]).decode('utf-8'): bytes([_x ^ 83 for _x in [6, 61, 58, 39, 42, 3, 63, 50, 42, 54, 33, 124, 97, 99, 98, 107, 125, 103, 125, 98, 97, 53, 98, 115, 123, 6, 61, 58, 39, 42, 4, 54, 49, 1, 54, 34, 38, 54, 32, 39, 124, 98, 125, 99, 127, 115, 63, 58, 49, 48, 38, 33, 63, 124, 107, 125, 102, 125, 99, 126, 23, 22, 5, 122]]).decode('utf-8'), bytes([_x ^ 83 for _x in [27, 60, 32, 39]]).decode('utf-8'): base_url.replace(bytes([_x ^ 83 for _x in [59, 39, 39, 35, 32, 105, 124, 124]]).decode('utf-8'), '').split(bytes([_x ^ 83 for _x in [124]]).decode('utf-8'))[0], bytes([_x ^ 83 for _x in [16, 60, 61, 61, 54, 48, 39, 58, 60, 61]]).decode('utf-8'): bytes([_x ^ 83 for _x in [24, 54, 54, 35, 126, 18, 63, 58, 37, 54]]).decode('utf-8'), bytes([_x ^ 83 for _x in [18, 48, 48, 54, 35, 39, 126, 22, 61, 48, 60, 55, 58, 61, 52]]).decode('utf-8'): bytes([_x ^ 83 for _x in [52, 41, 58, 35]]).decode('utf-8')}
-        r = await client.post(base_url.rstrip(bytes([_x ^ 83 for _x in [124]]).decode('utf-8')) + bytes([_x ^ 83 for _x in [124, 1, 54, 34, 38, 54, 32, 39, 25, 60, 58, 61, 16, 63, 50, 61]]).decode('utf-8'), headers=hdrs, content=payload, timeout=15.0)
-        print_info(f'[CLAN] Join status: {r.status_code} | Region: {region} | Host: {base_url}')
-        if r.status_code == 200:
-            print_success(f'[CLAN] Join request sent for clan {clan_id}')
-            return (True, '')
-        return (False, r.text.strip()[:120])
+            return (False, "payload build failed")
+
+        last_err = ""
+        for burl in urls:
+            host = burl.replace("https://", "").replace("http://", "").split("/")[0]
+            hdrs = {
+                "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
+                "Accept": "*/*",
+                "Accept-Encoding": "deflate, gzip",
+                "Authorization": f"Bearer {jwt_token}",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "X-GA": "v1 1",
+                "X-GA-SV": str(int(server_time or time.time())),
+                "ReleaseVersion": "OB55",
+                "X-Unity-Version": "2018.4.12f1",
+                "Host": host,
+            }
+            try:
+                r = await client.post(burl.rstrip("/") + "/RequestJoinClan", headers=hdrs, content=payload, timeout=15.0)
+                body_err = _decode_clan_error_text(r.content)
+                if r.status_code == 200 and not any(k in body_err.upper() for k in ("BR_CLAN_", "NF_CLAN_", "ERR_")):
+                    print_success(f'[CLAN] Join request sent for clan {clan_id} ({region} @ {host})')
+                    try:
+                        bot_state.log(f'[CLAN] Joined / requested Guild {clan_id} ({region})', 'success')
+                    except Exception:
+                        pass
+                    return (True, '')
+                last_err = body_err or f"HTTP {r.status_code}"
+                print_warning(f'[CLAN] Join {clan_id} failed ({r.status_code}) @ {host}: {last_err}')
+                if "ALREADY_IN" in last_err.upper():
+                    return (True, last_err)
+                if r.status_code == 400 and _clan_is_permanent_err(last_err):
+                    try:
+                        bot_state.log(f'[CLAN] Guild {clan_id} rejected join: {last_err}', 'warning')
+                    except Exception:
+                        pass
+                    return (False, last_err)
+            except Exception as e:
+                last_err = str(e)
+        return (False, last_err or "join failed")
     except Exception as e:
         print_error(f'[CLAN] Join error: {e}')
         return (False, str(e))
@@ -4351,45 +4449,38 @@ async def run_account_worker(ad, label, group_id=None, clan_id=None):
         tcp_chat = await build_tcp_startup_packet(ad['account_id'], ad['token'], ad['server_time'], ad['aes_ak'], ad['iv_i'], region=reg, typ=bytes([_x ^ 83 for _x in [16, 59, 50, 7]]).decode('utf-8'))
         _target_clan = str(clan_id or CLAN_ID or '').strip()
         if (AUTO_JOIN_CLAN or bool(clan_id)) and _target_clan:
-            _auid = str(ad.get(bytes([_x ^ 83 for _x in [50, 38, 39, 59, 12, 38, 58, 55]]).decode('utf-8')) or acc_id)
+            _auid = str(ad.get("auth_uid") or acc_id)
+            _state_key = f"{_auid}:{_target_clan}"
             with _clan_file_lock:
-                _done = set()
-                if os.path.exists(CLAN_STATE_FILE):
-                    try:
-                        with open(CLAN_STATE_FILE, bytes([_x ^ 83 for _x in [33]]).decode('utf-8'), encoding=bytes([_x ^ 83 for _x in [38, 39, 53, 126, 107]]).decode('utf-8')) as _cf:
-                            _done = set(json.load(_cf))
-                    except Exception:
-                        _done = set()
-            if _auid in _done:
-                print_info(f'[CLAN] {_auid} already in clan (saved) - skip')
+                _done = _clan_state_read()
+            if _state_key in _done:
+                print_info(f'[CLAN] {_auid} already joined clan {_target_clan} - skip')
             else:
                 _okj = False
-                for _ct in range(2):
+                _delays = [random.uniform(0.35, 1.75), 4.0, 10.0, 20.0]
+                for _w_delay in _delays:
                     try:
-                        await asyncio.sleep(1.0 if _ct == 0 else 15.0)
-                        _okj, _errj = await join_clan(ad['token'], _target_clan, region_hint=reg, server_url=ad.get(bytes([_x ^ 83 for _x in [32, 54, 33, 37, 54, 33, 12, 38, 33, 63]]).decode('utf-8')))
+                        await asyncio.sleep(_w_delay)
+                        _okj, _errj = await join_clan(
+                            ad['token'],
+                            _target_clan,
+                            region_hint=reg,
+                            server_url=ad.get('server_url'),
+                            server_time=ad.get('server_time') or 0,
+                        )
                         if _okj:
                             break
-                        if bytes([_x ^ 83 for _x in [18, 31, 1, 22, 18, 23, 10, 12, 26, 29]]).decode('utf-8') in str(_errj).upper():
-                            print_info(f'[CLAN] {_auid} already in a clan - done')
+                        if "ALREADY_IN" in str(_errj).upper():
+                            print_info(f'[CLAN] {_auid} already in a clan ({_errj})')
                             _okj = True
+                            break
+                        if _clan_is_permanent_err(_errj):
+                            print_warning(f'[CLAN] {_auid} permanent join rejection for {_target_clan}: {_errj}')
                             break
                     except Exception as _ce:
                         print_warning(f'[CLAN] {_ce}')
                 if _okj:
-                    with _clan_file_lock:
-                        _done2 = set()
-                        if os.path.exists(CLAN_STATE_FILE):
-                            try:
-                                with open(CLAN_STATE_FILE, bytes([_x ^ 83 for _x in [33]]).decode('utf-8'), encoding=bytes([_x ^ 83 for _x in [38, 39, 53, 126, 107]]).decode('utf-8')) as _cf:
-                                    _done2 = set(json.load(_cf))
-                            except Exception:
-                                _done2 = set()
-                        _done2.add(_auid)
-                        try:
-                            _atomic_write_json_sync(CLAN_STATE_FILE, json.dumps(sorted(_done2)))
-                        except Exception:
-                            pass
+                    _clan_state_add(_state_key)
         if USER_GAME_UID:
 
             async def _cap_friend_loop():

@@ -2070,32 +2070,51 @@ def _create_clan_payload(clan_id: str) -> Optional[bytes]:
         return None
 
 
-async def join_clan(jwt_token: str, clan_id: str, region: str = "BD", server_url: Optional[str] = None) -> Tuple[bool, str]:
+async def join_clan(jwt_token: str, clan_id: str, region: str = "BD", server_url: Optional[str] = None, server_time: int = 0) -> Tuple[bool, str]:
     try:
+        reg = str(region or "BD").upper()
         payload = _create_clan_payload(clan_id)
         if not payload:
             return False, "Payload construction failed"
-        base_url = _normalize_server_url(server_url, region)
-        url = f"{base_url}/RequestJoinClan"
-        hdrs = {
-            "Expect": "100-continue",
-            "Authorization": f"Bearer {jwt_token}",
-            "X-Unity-Version": "2018.4.12f1",
-            "X-GA": "v1 1",
-            "ReleaseVersion": "OB55",
-            "Content-Type": "application/octet-stream",
-            "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 11; SM-A305F)",
-            "Host": base_url.replace("https://", "").replace("http://", "").split("/")[0],
-            "Connection": "Keep-Alive",
-        }
-        conn = aiohttp.TCPConnector(family=socket.AF_INET)
-        async with aiohttp.ClientSession(connector=conn, timeout=aiohttp.ClientTimeout(total=12)) as session:
-            async with session.post(url, headers=hdrs, data=payload) as resp:
-                if resp.status == 200:
-                    bot_state.log(f"[CLAN] Join Request Sent for Guild {clan_id} ({region})", "success")
+        primary = _normalize_server_url(server_url, reg)
+        urls = [primary]
+        reg_def = _default_client_url(reg)
+        if reg_def and reg_def not in urls:
+            urls.append(reg_def)
+        if reg == "IND" and "https://client.ind.freefiremobile.com" not in urls:
+            urls.append("https://client.ind.freefiremobile.com")
+
+        hc = _get_app_http_client()
+        last_err = ""
+        for burl in urls:
+            host = burl.replace("https://", "").replace("http://", "").split("/")[0]
+            url = f"{burl.rstrip('/')}/RequestJoinClan"
+            hdrs = {
+                "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
+                "Accept": "*/*",
+                "Accept-Encoding": "deflate, gzip",
+                "Authorization": f"Bearer {jwt_token}",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "X-GA": "v1 1",
+                "X-GA-SV": str(int(server_time or time.time())),
+                "ReleaseVersion": "OB55",
+                "X-Unity-Version": "2018.4.12f1",
+                "Host": host,
+            }
+            try:
+                resp = await hc.post(url, headers=hdrs, content=payload)
+                body_err = br_engine._decode_clan_error_text(resp.content)
+                if resp.status_code == 200 and not any(k in body_err.upper() for k in ("BR_CLAN_", "NF_CLAN_", "ERR_")):
+                    bot_state.log(f"[CLAN] Join Request Sent for Guild {clan_id} ({reg})", "success")
                     return True, ""
-                text = await resp.text()
-                return False, text[:100]
+                last_err = body_err or f"HTTP {resp.status_code}"
+                if "ALREADY_IN" in last_err.upper():
+                    return True, last_err
+                if resp.status_code == 400 and br_engine._clan_is_permanent_err(last_err):
+                    return False, last_err
+            except Exception as exc:
+                last_err = str(exc)
+        return False, last_err or "join failed"
     except Exception as e:
         return False, str(e)
 
@@ -3202,6 +3221,30 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             if bio_tasks:
                 await asyncio.gather(*bio_tasks, return_exceptions=True)
             _prog(f"[BIO] Bio prefix application complete.")
+
+        # Pre-join Guild immediately while creation JWTs are fresh (workers also verify/retry if needed)
+        if clan_id and str(clan_id).strip().isdigit():
+            _prog(f"[CLAN] Joining Guild {clan_id} ({region}) for {len(accounts)} bots...")
+            async def _pre_join_account(idx_b, acc):
+                uid_s = str(acc["uid"])
+                tok_val = acc.get("jwt_token") or acc.get("token")
+                if not tok_val:
+                    return
+                await asyncio.sleep(idx_b * 0.35)
+                ok_j, err_j = await join_clan(
+                    tok_val,
+                    str(clan_id).strip(),
+                    region=region,
+                    server_url=acc.get("server_url"),
+                    server_time=int(acc.get("server_time") or time.time()),
+                )
+                if ok_j:
+                    br_engine._clan_state_add(f"{uid_s}:{str(clan_id).strip()}")
+                    _prog(f"   [CLAN OK] {uid_s} joined / requested Guild {clan_id}")
+                else:
+                    _prog(f"   [CLAN WARN] {uid_s} -> {err_j or 'will retry in worker'}")
+
+            await asyncio.gather(*(_pre_join_account(idx_b, a) for idx_b, a in enumerate(accounts)), return_exceptions=True)
 
         # Launch workers for each bot (multi-core worker pool when started)
         _prog(f"[LAUNCH] Launching {len(accounts)} BR Glory bot workers into lobby...")
