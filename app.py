@@ -533,7 +533,9 @@ class BotState:
 bot_state = BotState()
 
 import br_engine
+from squad_pool import SquadWorkerPool
 br_engine.set_bot_state(bot_state)
+squad_pool = SquadWorkerPool()
 
 
 # ==================== GLORY PERSISTENCE ====================
@@ -792,7 +794,11 @@ async def stop_group_workers(group_id: str):
     accs = target.get("accounts", [])
     clan_id = str(target.get("clan_id") or "")
 
-    # Cancel all workers & matches for this group's accounts
+    # Cancel all workers & matches for this group's accounts (multi-core worker pool + local fallback)
+    try:
+        squad_pool.stop_squad(str(group_id), accs)
+    except Exception:
+        pass
     stopped = 0
     for a in accs:
         uid = str(a.get("uid") or "")
@@ -814,6 +820,8 @@ async def stop_group_workers(group_id: str):
             bot_state.update_status(target_id, "OFFLINE", 0)
         if uid and uid != target_id:
             bot_state.update_status(uid, "OFFLINE", 0)
+    if stopped == 0 and accs:
+        stopped = len(accs)
 
     bot_state.log(f"[TIMER] Group {group_id} (Clan {clan_id}) stopped: {stopped} workers cancelled", "success")
     return True, clan_id
@@ -862,6 +870,7 @@ def get_running_guild_ids() -> set:
         timer = bot_state.group_timers.get(gid)
         if timer and timer.get("status") == "completed":
             continue
+        pool_active = squad_pool.is_group_active(gid)
         for a in t.get("accounts", []):
             auid = str(a.get("uid") or "")
             acc_id = str(a.get("account_id") or auid)
@@ -873,7 +882,7 @@ def get_running_guild_ids() -> set:
             if active_m > 0:
                 running.add(cid)
                 break
-            if w and not w.done() and not paused and st not in ("OFFLINE", "ERROR", "STOPPED", "COMPLETED"):
+            if ((w and not w.done()) or pool_active) and not paused and st not in ("OFFLINE", "ERROR", "STOPPED", "COMPLETED"):
                 running.add(cid)
                 break
     return running
@@ -2872,6 +2881,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             _prog(f"[TIMER] Group {gid} (Clan {clan_id}) timer set for {timer_minutes} minutes")
 
         # Pre-seed session cache with active tokens and real session keys (only when JWT exists)
+        pool_cached_entries = []
         for a in accounts:
             uid_s = str(a["uid"])
             tok_val = a.get("jwt_token") or a.get("token")
@@ -2922,6 +2932,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             if entry.get("access_token"):
                 cache_set(uid_s, entry)
                 br_engine.cache_set(uid_s, entry)
+                pool_cached_entries.append(entry)
 
         # Apply bio prefix to all generated accounts (passed value or saved default)
         bio_prefix = str(bio_prefix or "").strip() or load_bio_prefix()
@@ -2948,32 +2959,51 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 await asyncio.gather(*bio_tasks, return_exceptions=True)
             _prog(f"[BIO] Bio prefix application complete.")
 
-        # Launch workers for each bot
+        # Launch workers for each bot (multi-core worker pool when started)
         _prog(f"[LAUNCH] Launching {len(accounts)} BR Glory bot workers into lobby...")
+        pool_accounts = []
         for i, a in enumerate(accounts):
             uid_s = str(a["uid"])
             acc_id_s = str(a.get("account_id") or uid_s)
+            nick_s = str(a.get("name") or a.get("nickname") or f"HARDIK_{uid_s[-4:]}")
+            lvl_i = int(a.get("level", 2) or 2)
+            exp_i = int(a.get("exp", 48) or 48)
+            tok_s = a.get("jwt_token") or a.get("token")
             bot_state.register_account(
                 uid=acc_id_s,
-                nickname=str(a.get("name") or a.get("nickname") or f"HARDIK_{uid_s[-4:]}"),
+                nickname=nick_s,
                 region=region,
-                level=int(a.get("level", 2) or 2),
-                exp=int(a.get("exp", 48) or 48),
+                level=lvl_i,
+                exp=exp_i,
                 likes=0,
-                token=a.get("jwt_token") or a.get("token"),
+                token=tok_s,
                 auth_uid=uid_s,
                 group_id=gid,
                 clan_id=str(clan_id),
             )
             bot_state.update_status(acc_id_s, "CONNECTING", 0)
-            task = asyncio.create_task(br_engine.account_loop_guest(
-                uid_s, a["password"],
-                region_override=region, clan_override=clan_id,
-                group_id=gid
-            ))
-            _attach_worker_queue_hook(task)
-            bot_state.account_workers[uid_s] = task
-            _prog(f"   [OK] Bot worker {i+1}/{len(accounts)} active (UID: {a['uid']})")
+            pool_accounts.append({
+                "uid": uid_s,
+                "account_id": acc_id_s,
+                "password": str(a["password"]),
+                "nickname": nick_s,
+                "level": lvl_i,
+                "exp": exp_i,
+                "token": tok_s,
+            })
+            if not squad_pool._started:
+                task = asyncio.create_task(br_engine.account_loop_guest(
+                    uid_s, a["password"],
+                    region_override=region, clan_override=clan_id,
+                    group_id=gid
+                ))
+                _attach_worker_queue_hook(task)
+                bot_state.account_workers[uid_s] = task
+                _prog(f"   [OK] Bot worker {i+1}/{len(accounts)} active (UID: {a['uid']})")
+
+        if squad_pool._started and pool_accounts:
+            wid = squad_pool.start_squad(gid, str(clan_id), region, pool_accounts, pool_cached_entries)
+            _prog(f"   [OK] Squad #{gid} ({len(pool_accounts)} bots) assigned to CPU core worker #{wid}")
 
         bot_state.create_meta["stage_text"] = f"Group ready · {len(accounts)}/{count} bots live!"
         _prog(f"[READY] All {len(accounts)} SG BR Rank Glory bots active & matchmaking!")
@@ -3144,6 +3174,8 @@ async def api_stats(request):
         "create_progress": bot_state.create_progress[-30:],
         "team_size": sum(len(ts["peers"]) for ts in _team_states.values()),
         "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES,
+        "cpu_cores": os.cpu_count() or 1,
+        "pool_workers": squad_pool.status_summary(),
         "today": {
             "launched": bot_state.launches_today,
             "completed": bot_state.matches_completed_today,
@@ -3207,8 +3239,11 @@ async def api_account_add(request):
         pwd = str(body.get("password", "")).strip()
         if not uid or not pwd:
             return aiohttp.web.json_response({"status": "error", "error": "UID and password required"})
-        task = asyncio.create_task(br_engine.account_loop_guest(uid, pwd))
-        bot_state.account_workers[uid] = task
+        if squad_pool._started:
+            squad_pool.add_uid(uid, pwd)
+        else:
+            task = asyncio.create_task(br_engine.account_loop_guest(uid, pwd))
+            bot_state.account_workers[uid] = task
         return aiohttp.web.json_response({"status": "ok"})
     except Exception as e:
         return aiohttp.web.json_response({"status": "error", "error": str(e)})
@@ -3219,9 +3254,10 @@ async def api_account_delete(request):
         body = await request.json()
         uid = str(body.get("uid", "")).strip()
         auth_uid = str(body.get("auth_uid", "")).strip()
-        for k in (uid, auth_uid, bot_state.game_to_auth_id.get(uid), bot_state.auth_to_game_id.get(uid)):
-            if not k:
-                continue
+        keys = [k for k in (uid, auth_uid, bot_state.game_to_auth_id.get(uid), bot_state.auth_to_game_id.get(uid)) if k]
+        if squad_pool._started and keys:
+            squad_pool.delete_uid(keys)
+        for k in keys:
             if k in bot_state.account_workers:
                 bot_state.account_workers[k].cancel()
                 bot_state.account_workers.pop(k, None)
@@ -3240,7 +3276,11 @@ async def api_account_refresh(request):
     try:
         body = await request.json()
         uid = str(body.get("uid", "")).strip()
-        asyncio.create_task(br_engine.refresh_account_profile(bot_state._resolve_uid(uid)))
+        resolved = bot_state._resolve_uid(uid)
+        if squad_pool._started:
+            squad_pool.refresh_uid(resolved)
+        else:
+            asyncio.create_task(br_engine.refresh_account_profile(resolved))
         return aiohttp.web.json_response({"status": "ok"})
     except Exception as e:
         return aiohttp.web.json_response({"status": "error", "error": str(e)})
@@ -3251,6 +3291,8 @@ async def api_account_pause(request):
         body = await request.json()
         uid = str(body.get("uid", "")).strip()
         new_state = bot_state.toggle_pause(uid)
+        if squad_pool._started:
+            squad_pool.pause_uid(uid, new_state)
         return aiohttp.web.json_response({"status": "ok", "is_paused": new_state})
     except Exception as e:
         return aiohttp.web.json_response({"status": "error", "error": str(e)})
@@ -3263,6 +3305,8 @@ async def api_account_pause_all(request):
         new_state = not all_paused
         for u in accs:
             bot_state.toggle_pause(u, new_state)
+        if squad_pool._started:
+            squad_pool.pause_all(new_state)
         return aiohttp.web.json_response({"status": "ok", "all_paused": new_state})
     except Exception as e:
         return aiohttp.web.json_response({"status": "error", "error": str(e)})
@@ -3312,10 +3356,14 @@ async def api_account_restart(request):
             launch_uid = str(cred.get("auth_uid") or cred.get("uid") or launch_uid)
             reg = reg or cred.get("region")
         if pwd:
-            task = asyncio.create_task(br_engine.account_loop_guest(
-                launch_uid, pwd, region_override=reg, clan_override=clan, group_id=gid
-            ))
-            bot_state.account_workers[launch_uid] = task
+            cancel_keys = [k for k in {uid, resolved_key, alt_auth, launch_uid} if k]
+            if squad_pool._started:
+                squad_pool.restart_uid(launch_uid, pwd, reg, clan, gid, cancel_keys)
+            else:
+                task = asyncio.create_task(br_engine.account_loop_guest(
+                    launch_uid, pwd, region_override=reg, clan_override=clan, group_id=gid
+                ))
+                bot_state.account_workers[launch_uid] = task
             bot_state.update_status(resolved_key, "CONNECTING", 0)
             bot_state.log(f"[RESTART] Restarted bot worker for UID {launch_uid}", "info")
             return aiohttp.web.json_response({"ok": True, "message": f"Worker restarted for {launch_uid}"})
@@ -3604,6 +3652,10 @@ async def api_team_delete(request):
                     _team_states.pop(del_gid, None)
                     bot_state.group_timers.pop(del_gid, None)
                     try:
+                        squad_pool.stop_squad(del_gid, d.get("accounts", []))
+                    except Exception:
+                        pass
+                    try:
                         br_engine._team_states.pop(del_gid, None)
                     except Exception:
                         pass
@@ -3651,6 +3703,7 @@ def _restart_team_accounts(t: dict) -> int:
     elif gid in bot_state.group_timers and bot_state.group_timers[gid].get("status") == "running":
         schedule_group_timer(gid)
     affected = 0
+    pool_accs = []
     for a in t.get("accounts", []):
         u = str(a.get("uid") or "")
         aid = str(a.get("account_id") or "")
@@ -3670,14 +3723,28 @@ def _restart_team_accounts(t: dict) -> int:
                     pass
                 bot_state.account_workers.pop(k, None)
         if u and pwd:
-            task = asyncio.create_task(br_engine.account_loop_guest(
-                u, pwd, region_override=reg, clan_override=clan, group_id=gid
-            ))
-            _attach_worker_queue_hook(task)
-            bot_state.account_workers[u] = task
+            pool_accs.append({
+                "uid": u,
+                "account_id": aid or u,
+                "password": pwd,
+                "nickname": str(a.get("nickname") or f"HARDIK_{u[-4:]}"),
+                "level": int(a.get("level", 2) or 2),
+                "exp": int(a.get("exp", 48) or 48),
+                "token": a.get("jwt_token") or a.get("token"),
+            })
+            if not squad_pool._started:
+                task = asyncio.create_task(br_engine.account_loop_guest(
+                    u, pwd, region_override=reg, clan_override=clan, group_id=gid
+                ))
+                _attach_worker_queue_hook(task)
+                bot_state.account_workers[u] = task
             bot_state.update_status(resolved, "CONNECTING", 0)
             affected += 1
-    bot_state.log(f"[SQUAD] Restarted squad #{gid} ({affected} bots)", "info")
+    if squad_pool._started and pool_accs:
+        wid = squad_pool.restart_squad(gid, clan, reg, pool_accs)
+        bot_state.log(f"[SQUAD] Restarted squad #{gid} ({affected} bots) on worker #{wid}", "info")
+    else:
+        bot_state.log(f"[SQUAD] Restarted squad #{gid} ({affected} bots)", "info")
     return affected
 
 
@@ -3716,6 +3783,8 @@ async def api_team_action(request):
                     u = str(a.get("uid") or a.get("account_id") or "")
                     if u:
                         bot_state.toggle_pause(u, new_state)
+                        if squad_pool._started:
+                            squad_pool.pause_uid(u, new_state)
                         affected += 1
             elif action == "restart":
                 affected += _restart_team_accounts(t)
@@ -4405,6 +4474,14 @@ async def api_admin_settings(request):
             v = max(300, int(body["token_cache_ttl"]))
             br_engine.TOKEN_CACHE_TTL = v
             globals()["TOKEN_CACHE_TTL"] = v
+        if squad_pool._started:
+            squad_pool.update_engine_config({
+                "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES,
+                "max_total_matches": br_engine.MAX_TOTAL_MATCHES,
+                "match_idle_timeout": br_engine.MATCH_IDLE_TIMEOUT,
+                "match_search_timeout": br_engine.MATCH_SEARCH_TIMEOUT,
+                "token_cache_ttl": br_engine.TOKEN_CACHE_TTL,
+            })
         bot_state.log(
             f"[ADMIN] Engine updated: MaxConc={br_engine.MAX_CONCURRENT_MATCHES}, Idle={br_engine.MATCH_IDLE_TIMEOUT}s, Search={br_engine.MATCH_SEARCH_TIMEOUT}s",
             "info",
@@ -5099,6 +5176,33 @@ async def main():
 
     br_engine.MAX_CONCURRENT_MATCHES = MAX_CONCURRENT_PER_MEMBER
     br_engine.MAX_TOTAL_MATCHES = MAX_CONCURRENT_MATCHES
+
+    loop = asyncio.get_running_loop()
+
+    def _on_pool_worker_exit():
+        if bot_state.guild_queue and not bot_state.creating:
+            try:
+                loop.create_task(process_guild_queue())
+            except Exception:
+                pass
+
+    ready_workers = squad_pool.start(
+        loop,
+        bot_state,
+        {
+            "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES,
+            "max_total_matches": br_engine.MAX_TOTAL_MATCHES,
+            "match_idle_timeout": br_engine.MATCH_IDLE_TIMEOUT,
+            "match_search_timeout": br_engine.MATCH_SEARCH_TIMEOUT,
+            "token_cache_ttl": br_engine.TOKEN_CACHE_TTL,
+        },
+        on_worker_exit_cb=_on_pool_worker_exit,
+    )
+    bot_state.log(
+        f"[POOL] Multi-core worker pool online: {ready_workers}/{squad_pool.num_workers} processes ready",
+        "info",
+    )
+
     app = create_web_app()
     runner = aiohttp.web.AppRunner(app)
     await runner.setup()
@@ -5120,14 +5224,16 @@ async def main():
     if existing_teams:
         print_info(f"Auto-loading {len(existing_teams)} active squad teams from {TEAMS_DIR}...")
         for team in existing_teams:
-            gid = team.get("group_id", "default")
-            reg = team.get("region", "BD")
-            clan = team.get("clan_id", "")
-            is_completed_group = (bot_state.group_timers.get(str(gid), {}).get("status") == "completed")
+            gid = str(team.get("group_id", "default"))
+            reg = str(team.get("region", "BD"))
+            clan = str(team.get("clan_id", ""))
+            is_completed_group = (bot_state.group_timers.get(gid, {}).get("status") == "completed")
+            pool_accs = []
+            pool_cached = []
             for a in team.get("accounts", []):
                 uid = str(a.get("uid"))
                 pwd = str(a.get("password"))
-                if uid and pwd and uid not in bot_state.account_workers:
+                if uid and pwd:
                     ak_val = a.get("aes_ak")
                     if isinstance(ak_val, str) and ak_val:
                         try: ak_val = bytes.fromhex(ak_val)
@@ -5156,8 +5262,8 @@ async def main():
                         "likes": 0,
                         "token": tok_val,
                         "server_url": _normalize_server_url(a.get("server_url"), reg),
-                        "functional_addrs": a.get("functional_addrs") or ("" if str(reg).upper() == "IND" else "202.81.106.94:39699"),
-                        "informational_addrs": a.get("informational_addrs") or ("" if str(reg).upper() == "IND" else "202.81.106.13:39801"),
+                        "functional_addrs": a.get("functional_addrs") or ("" if reg.upper() == "IND" else "202.81.106.94:39699"),
+                        "informational_addrs": a.get("informational_addrs") or ("" if reg.upper() == "IND" else "202.81.106.13:39801"),
                         "access_token": a.get("access_token"),
                         "auth_type": "guest",
                         "auth_uid": uid,
@@ -5175,6 +5281,7 @@ async def main():
                     if tok_val and cached_entry.get("access_token") and _is_team_tok_fresh:
                         cache_set(uid, cached_entry)
                         br_engine.cache_set(uid, cached_entry)
+                        pool_cached.append(cached_entry)
                     bot_state.register_account(
                         uid=str(cached_entry["account_id"]),
                         nickname=cached_entry["nickname"],
@@ -5185,22 +5292,33 @@ async def main():
                         token=tok_val,
                         auth_uid=uid,
                         group_id=gid,
-                        clan_id=str(clan),
+                        clan_id=clan,
                     )
                     if is_completed_group:
                         bot_state.update_status(str(cached_entry["account_id"]), "OFFLINE", 0)
                     else:
                         bot_state.update_status(str(cached_entry["account_id"]), "CONNECTING", 0)
-                        task = asyncio.create_task(br_engine.account_loop_guest(uid, pwd, region_override=reg, clan_override=clan, group_id=gid))
-                        _attach_worker_queue_hook(task)
-                        bot_state.account_workers[uid] = task
-                        print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan}")
+                        pool_accs.append({
+                            "uid": uid,
+                            "account_id": str(cached_entry["account_id"]),
+                            "password": pwd,
+                            "nickname": cached_entry["nickname"],
+                            "level": cached_entry["level"],
+                            "exp": cached_entry["exp"],
+                            "token": tok_val,
+                        })
+            if pool_accs and not is_completed_group:
+                wid = squad_pool.start_squad(gid, clan, reg, pool_accs, pool_cached)
+                print_success(f"Autoloaded squad #{gid} ({len(pool_accs)} bots) -> Core worker #{wid} | Clan: {clan}")
 
     if bot_state.guild_queue:
         await process_guild_queue()
 
-    while True:
-        await asyncio.sleep(3600)
+    try:
+        while True:
+            await asyncio.sleep(3600)
+    finally:
+        squad_pool.shutdown()
 
 
 if __name__ == "__main__":
