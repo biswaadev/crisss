@@ -340,15 +340,36 @@ class BotState:
         self._timer_tasks: Dict[str, asyncio.Task] = {}
         self.guild_join_feedback: Dict[str, dict] = {}
 
+    def record_join_feedback(self, clan_id: str, ok: bool, err: str = "", reset: bool = False):
+        cid = str(clan_id or "").strip()
+        if not cid or not cid.isdigit():
+            return
+        if reset or cid not in self.guild_join_feedback:
+            self.guild_join_feedback[cid] = {"ok": 0, "fail": 0, "errors": [], "updated_at": time.time()}
+        rec = self.guild_join_feedback[cid]
+        rec["updated_at"] = time.time()
+        if ok:
+            rec["ok"] = int(rec.get("ok", 0)) + 1
+        else:
+            rec["fail"] = int(rec.get("fail", 0)) + 1
+            err_clean = str(err or "").strip()
+            if err_clean and err_clean not in rec["errors"]:
+                rec["errors"].append(err_clean)
+
     def log(self, msg: str, level: str = "info"):
         try:
+            text = str(msg)
             t = datetime.now().strftime("%H:%M:%S")
-            self.logs.append({"t": time.time(), "time": t, "message": str(msg), "level": level})
+            self.logs.append({"t": time.time(), "time": t, "message": text, "level": level})
             if len(self.logs) > 600:
                 self.logs = self.logs[-600:]
+            if "rejected join:" in text:
+                m = re.search(r"Guild\s+(\d+)\s+rejected join:\s*(.+)$", text)
+                if m:
+                    self.record_join_feedback(m.group(1), False, m.group(2))
             lvl = (level or "info").lower()
             color = Colors.CYAN if lvl == "info" else (Colors.GREEN if lvl in ("success", "ok") else (Colors.RED if lvl == "error" else Colors.YELLOW))
-            print_colored(f"[{t}] [CGU-{lvl.upper()}] {msg}", color)
+            print_colored(f"[{t}] [CGU-{lvl.upper()}] {text}", color)
         except Exception:
             pass
 
@@ -3227,8 +3248,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         # Pre-join Guild immediately while creation JWTs are fresh (workers also verify/retry if needed)
         cid_str = str(clan_id or "").strip()
         if cid_str and cid_str.isdigit():
-            fb_rec = {"ok": 0, "fail": 0, "errors": [], "updated_at": time.time()}
-            bot_state.guild_join_feedback[cid_str] = fb_rec
+            bot_state.guild_join_feedback[cid_str] = {"ok": 0, "fail": 0, "errors": [], "updated_at": time.time()}
             _prog(f"[CLAN] Joining Guild {cid_str} ({region}) for {len(accounts)} bots...")
             async def _pre_join_account(idx_b, acc):
                 uid_s = str(acc["uid"])
@@ -3243,19 +3263,30 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                     server_url=acc.get("server_url"),
                     server_time=int(acc.get("server_time") or time.time()),
                 )
-                fb_rec["updated_at"] = time.time()
                 if ok_j:
-                    fb_rec["ok"] = int(fb_rec.get("ok", 0)) + 1
+                    bot_state.record_join_feedback(cid_str, True)
                     br_engine._clan_state_add(f"{uid_s}:{cid_str}")
                     _prog(f"   [CLAN OK] {uid_s} joined / requested Guild {cid_str}")
                 else:
-                    fb_rec["fail"] = int(fb_rec.get("fail", 0)) + 1
                     err_clean = str(err_j or "").strip()
-                    if err_clean and err_clean not in fb_rec["errors"]:
-                        fb_rec["errors"].append(err_clean)
+                    bot_state.record_join_feedback(cid_str, False, err_clean)
                     _prog(f"   [CLAN WARN] {uid_s} -> {err_clean or 'will retry in worker'}")
 
             await asyncio.gather(*(_pre_join_account(idx_b, a) for idx_b, a in enumerate(accounts)), return_exceptions=True)
+            try:
+                hist = _load_clan_history()
+                ch_fb = hist.setdefault(cid_str, {
+                    "initial_total_glory": None,
+                    "initial_weekly_glory": None,
+                    "started_at": time.time(),
+                    "history": [],
+                    "last_info": {},
+                })
+                ch_fb["join_feedback"] = dict(bot_state.guild_join_feedback.get(cid_str) or {})
+                hist[cid_str] = ch_fb
+                _save_clan_history(hist)
+            except Exception:
+                pass
 
         # Launch workers for each bot (multi-core worker pool when started)
         _prog(f"[LAUNCH] Launching {len(accounts)} BR Glory bot workers into lobby...")
@@ -3964,12 +3995,14 @@ def _compute_guild_join_warning(
     matched_cnt: int,
     total_bots: int,
     uptime_seconds: int,
+    ch_rec: Optional[dict] = None,
 ) -> Optional[Dict[str, Any]]:
     """Classify why bots failed to join or are missing from a guild for prominent UI alerts."""
     if total_bots <= 0 or matched_cnt >= total_bots:
         return None
 
-    fb = bot_state.guild_join_feedback.get(str(cid or "").strip()) or {}
+    cid_key = str(cid or "").strip()
+    fb = bot_state.guild_join_feedback.get(cid_key) or (ch_rec or {}).get("join_feedback") or {}
     raw_errs = [str(e).strip() for e in (fb.get("errors") or []) if str(e).strip()]
     err_str = "; ".join(raw_errs[:2])
     err_up = err_str.upper()
@@ -4185,7 +4218,7 @@ async def api_teams(request):
 
         matched_cnt = sum(1 for b in bots_live if b.get("in_guild"))
         uptime_s = max(1, int(now - max(float(t.get("created_at") or bot_state.start_time), bot_state.start_time)))
-        sq_warn = _compute_guild_join_warning(cid, c_summary, matched_cnt, len(bots_live), uptime_s)
+        sq_warn = _compute_guild_join_warning(cid, c_summary, matched_cnt, len(bots_live), uptime_s, ch_rec=ch_rec)
         t_copy["group_id"] = squad_gid
         t_copy["clan_name"] = c_summary["clan_name"]
         t_copy["clan_info"] = c_summary
@@ -4212,12 +4245,13 @@ async def api_teams(request):
             "total": 0,
             "uptime": 1,
             "summary": row.get("clan_info") or {},
+            "ch": hist.get(rcid, {}),
         })
         agg["matched"] += int(row.get("guild_members_matched") or 0)
         agg["total"] += len(row.get("bots_live") or [])
         agg["uptime"] = max(agg["uptime"], int(row.get("uptime_seconds") or 1))
     guild_warn_map: Dict[str, Optional[dict]] = {
-        rcid: _compute_guild_join_warning(rcid, a["summary"], a["matched"], a["total"], a["uptime"])
+        rcid: _compute_guild_join_warning(rcid, a["summary"], a["matched"], a["total"], a["uptime"], ch_rec=a["ch"])
         for rcid, a in by_guild_warn.items()
     }
     for row in enriched:
@@ -4755,6 +4789,11 @@ async def fetch_clan_info_live(clan_id: str, region: str = "BD", force: bool = F
                                 for k, v in m_map.items():
                                     member_glory_map.setdefault(k, v)
                                 sync_ok = True
+                        elif r.status_code in (400, 404):
+                            err_txt = br_engine._decode_clan_error_text(r.content)
+                            if "NOT_FOUND" in err_txt.upper() or r.status_code == 404:
+                                bot_state.record_join_feedback(cid, False, err_txt or "NF_CLAN_CLAN_NOT_FOUND")
+                                break
                     if not member_details_map:
                         try:
                             rm = await hc.post(f"{base_url}/GetClanMembers", headers=hdrs, content=payload_members)
@@ -4850,6 +4889,8 @@ async def fetch_clan_info_live(clan_id: str, region: str = "BD", force: bool = F
     prev_li = ch.get("last_info") or {}
     if sync_ok or not prev_li or (cur_t > 0 or cur_w > 0):
         ch["last_info"] = info_res
+    if cid in bot_state.guild_join_feedback:
+        ch["join_feedback"] = dict(bot_state.guild_join_feedback[cid])
     hist[cid] = ch
     _save_clan_history(hist)
 

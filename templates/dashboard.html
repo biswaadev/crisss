@@ -244,11 +244,11 @@ code,pre,.mono{font-family:var(--font-family-code)}
   cursor:pointer;transition:border-color .14s;
 }
 .guild-directory-card:hover{border-color:var(--color-border-emphasized)}
-.guild-directory-card.has-join-warn,.guild-card.has-join-warn,.clan-hero.has-join-warn{
+.guild-directory-card.has-join-warn,.guild-card.has-join-warn,.clan-hero.has-join-warn,.ov-guild-row.has-join-warn{
   border-color:var(--color-border-error);
   box-shadow:inset 3px 0 0 var(--color-error);
 }
-.guild-directory-card.has-join-warn.warn,.guild-card.has-join-warn.warn,.clan-hero.has-join-warn.warn{
+.guild-directory-card.has-join-warn.warn,.guild-card.has-join-warn.warn,.clan-hero.has-join-warn.warn,.ov-guild-row.has-join-warn.warn{
   border-color:var(--color-border-yellow);
   box-shadow:inset 3px 0 0 var(--color-warning);
 }
@@ -1435,7 +1435,8 @@ function renderOverview(stats, teams, queue){
         const doneM = rows.reduce((s, t) => s + Number(t.matches_played || 0), 0);
         const botCnt = rows.reduce((s, t) => s + (Array.isArray(t.accounts) ? t.accounts.length : 0), 0);
         const jWarn = info.join_warning || rows.map(r => r.join_warning).find(Boolean) || null;
-        return `<div class="ov-guild-row">
+        const jWarnCls = jWarn ? (" has-join-warn" + (jWarn.severity === "warn" ? " warn" : "")) : "";
+        return `<div class="ov-guild-row${jWarnCls}">
           <div>
             <div class="ov-g-title">${esc(name)} <span class="mono" style="font-size:11px;color:var(--color-text-secondary)">#${esc(cid)}</span></div>
             <div class="ov-g-sub">${esc(reg)} · ${rows.length} squad${rows.length===1?"":"s"} · ${botCnt} bots · ${actM} live / ${doneM} done</div>
@@ -1445,6 +1446,7 @@ function renderOverview(stats, teams, queue){
             <span class="guild-status ${isRun?"":"done"}"><i></i>${isRun?"Running":"Completed"}</span>
             <button type="button" class="ax-icon-btn" onclick="switchTab('guilds',document.querySelector('.nav-btn[data-tab=guilds]'));selectGuild('${escAttr(cid)}')">Inspect</button>
           </div>
+          ${renderJoinWarningBanner(jWarn, "margin-top:4px")}
         </div>`;
       }).join("");
       const qHtml = qList.slice(0, 3).map((q, idx) => `<div class="ov-guild-row">
@@ -2207,7 +2209,9 @@ async function loadBots(){
       const cid = String(team.clan_id || team.guild_id || "");
       const sc = (d.clans && d.clans[cid]) || null;
       if(sc && sc.clan_name && (sc.sync_ok || !(team.clan_info && team.clan_info.sync_ok))){
+        const prevW = team.clan_info && team.clan_info.join_warning;
         team.clan_info = Object.assign({}, team.clan_info || {}, sc);
+        if(prevW && !team.clan_info.join_warning) team.clan_info.join_warning = prevW;
         team.clan_name = sc.clan_name;
       }
       const synced = Boolean(team.clan_info && team.clan_info.sync_ok && !/^Guild\s+\d+$/i.test(String(team.clan_name || "")));
@@ -2216,7 +2220,13 @@ async function loadBots(){
       seen.add(cid); clanNameRetryAt.set(cid, Date.now() + (synced ? 25000 : 5000));
       try{
         const cr = await fetch("/api/clan/info?clan_id=" + encodeURIComponent(cid) + "&region=" + encodeURIComponent(team.region || "BD")), cd = await cr.json();
-        if(cd.ok && cd.clan_name){ team.clan_name = cd.clan_name; team.clan_info = cd; if(cd.sync_ok) clanNameCache.set(cid, cd.clan_name); }
+        if(cd.ok && cd.clan_name){
+          const prevW = team.clan_info && team.clan_info.join_warning;
+          team.clan_name = cd.clan_name;
+          team.clan_info = Object.assign({}, team.clan_info || {}, cd);
+          if(prevW && !team.clan_info.join_warning) team.clan_info.join_warning = prevW;
+          if(cd.sync_ok) clanNameCache.set(cid, cd.clan_name);
+        }
       }catch(_){}
     }));
     currentClans = teams;
