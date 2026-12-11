@@ -7,6 +7,10 @@ import os
 os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
 import asyncio
 import base64
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import hashlib
 import hmac
 import itertools
@@ -882,7 +886,10 @@ def get_running_guild_ids() -> set:
             if active_m > 0:
                 running.add(cid)
                 break
-            if ((w and not w.done()) or pool_active) and not paused and st not in ("OFFLINE", "ERROR", "STOPPED", "COMPLETED"):
+            if pool_active and not paused and st not in ("OFFLINE", "STOPPED", "COMPLETED"):
+                running.add(cid)
+                break
+            if (w and not w.done()) and not paused and st not in ("OFFLINE", "ERROR", "STOPPED", "COMPLETED"):
                 running.add(cid)
                 break
     return running
@@ -1152,17 +1159,53 @@ def _load_token_cache() -> dict:
     return {}
 
 
-def _save_token_cache(cache: dict) -> None:
-    global _token_cache_memo, _token_cache_memo_time
+def _locked_dict_merge_write(path: str, updates: dict, delete_key: Optional[str] = None,
+                             indent: Optional[int] = None, separators=None, default=None) -> dict:
+    """Safely merge and write a JSON dict across worker processes using flock + PID tmp."""
+    lock_f = None
+    merged = dict(updates or {})
     try:
-        tmp = TOKEN_CACHE_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cache, f, separators=(",", ":"), default=_json_serializer)
-        os.replace(tmp, TOKEN_CACHE_FILE)
-        _token_cache_memo = cache
-        _token_cache_memo_time = time.time()
+        if fcntl is not None:
+            lock_f = open(f"{path}.lock", "a+", encoding="utf-8")
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as rf:
+                    disk_raw = json.load(rf)
+                if isinstance(disk_raw, dict):
+                    merged = _json_deserializer(disk_raw) if path == TOKEN_CACHE_FILE else disk_raw
+                    merged.update(updates or {})
+            except Exception:
+                pass
+        if delete_key is not None:
+            merged.pop(str(delete_key), None)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as wf:
+            json.dump(merged, wf, indent=indent, separators=separators, default=default)
+        os.replace(tmp, path)
     except Exception:
         pass
+    finally:
+        if lock_f is not None and fcntl is not None:
+            try:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+                lock_f.close()
+            except Exception:
+                pass
+    return merged
+
+
+def _save_token_cache(cache: dict, delete_key: Optional[str] = None) -> None:
+    global _token_cache_memo, _token_cache_memo_time
+    merged = _locked_dict_merge_write(
+        TOKEN_CACHE_FILE,
+        cache,
+        delete_key=delete_key,
+        separators=(",", ":"),
+        default=_json_serializer,
+    )
+    _token_cache_memo = merged
+    _token_cache_memo_time = time.time()
 
 
 def cache_get(uid: str) -> Optional[dict]:
@@ -1199,7 +1242,7 @@ def cache_invalidate(uid: str) -> None:
     cache = _load_token_cache()
     if str(uid) in cache:
         del cache[str(uid)]
-        _save_token_cache(cache)
+    _save_token_cache(cache, delete_key=str(uid))
 
 
 def _get_device_for_uid(uid: str) -> dict:
@@ -1235,13 +1278,7 @@ def _get_device_for_uid(uid: str) -> dict:
         "system_software": "Android OS 10 / API-29 (QQ3A.200805.001/135998ea76)",
     }
     devs[k] = nd
-    try:
-        tmp = DEVICES_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(devs, f, indent=2)
-        os.replace(tmp, DEVICES_FILE)
-    except Exception:
-        pass
+    _locked_dict_merge_write(DEVICES_FILE, {k: nd}, indent=2)
     return nd
 
 
@@ -2863,7 +2900,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         gid = save_team_file(clan_id, region, team_accounts)
         _prog(f"[TEAM SAVED] Created Group {gid} ({len(accounts)} bots)")
 
-        # Store group timer if requested
+        # Store group timer if requested, or clear any stale timer if launching untimed
         if timer_minutes and int(timer_minutes) > 0:
             bot_state.group_timers[str(gid)] = {
                 "group_id": str(gid),
@@ -2879,6 +2916,9 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             save_group_timers(bot_state.group_timers)
             schedule_group_timer(str(gid))
             _prog(f"[TIMER] Group {gid} (Clan {clan_id}) timer set for {timer_minutes} minutes")
+        elif str(gid) in bot_state.group_timers:
+            bot_state.group_timers.pop(str(gid), None)
+            save_group_timers(bot_state.group_timers)
 
         # Pre-seed session cache with active tokens and real session keys (only when JWT exists)
         pool_cached_entries = []

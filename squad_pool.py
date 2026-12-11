@@ -6,11 +6,66 @@ so squads scale across all available CPU cores.
 """
 
 import asyncio
+import fcntl
+import json
 import multiprocessing
 import os
 import time
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set
+
+
+def _detect_worker_count() -> int:
+    """Detect effective CPU & RAM limits safely for both bare-metal VPS and containers."""
+    env_n = os.environ.get("SQUAD_WORKERS", "").strip()
+    if env_n.isdigit() and int(env_n) > 0:
+        return max(1, min(16, int(env_n)))
+
+    try:
+        cpus = float(len(os.sched_getaffinity(0)))
+    except Exception:
+        cpus = float(os.cpu_count() or 2)
+
+    try:
+        if os.path.exists("/sys/fs/cgroup/cpu.max"):
+            with open("/sys/fs/cgroup/cpu.max", "r", encoding="utf-8") as f:
+                parts = f.read().strip().split()
+            if len(parts) == 2 and parts[0] != "max" and int(parts[1]) > 0:
+                cpus = min(cpus, max(1.0, int(parts[0]) / int(parts[1])))
+        elif os.path.exists("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") and os.path.exists("/sys/fs/cgroup/cpu/cpu.cfs_period_us"):
+            with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "r", encoding="utf-8") as fq:
+                q = int(fq.read().strip())
+            with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us", "r", encoding="utf-8") as fp:
+                p = int(fp.read().strip())
+            if q > 0 and p > 0:
+                cpus = min(cpus, max(1.0, q / p))
+    except Exception:
+        pass
+
+    mem_mb: Optional[float] = None
+    try:
+        for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    raw = f.read().strip()
+                if raw.isdigit():
+                    val_mb = int(raw) / (1024 * 1024)
+                    if 64 <= val_mb < 512 * 1024:
+                        mem_mb = val_mb
+                        break
+        if mem_mb is None and os.path.exists("/proc/meminfo"):
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        mem_mb = int(line.split()[1]) / 1024.0
+                        break
+    except Exception:
+        pass
+
+    n = max(1, int(round(cpus)))
+    if mem_mb is not None:
+        n = min(n, max(1, int(mem_mb // 220)))
+    return max(1, min(8, n))
 
 
 class WorkerBotState:
@@ -31,6 +86,8 @@ class WorkerBotState:
         self.on_match_complete_cb = None
         self.refresh_callbacks: Dict[str, Any] = {}
         self._dirty_uids: Set[str] = set()
+        self._stopped_uids: Set[str] = set()
+        self._urgent_sync_cb: Optional[Callable[[], None]] = None
 
     def _emit(self, kind: str, payload: Any):
         try:
@@ -95,14 +152,30 @@ class WorkerBotState:
         self._dirty_uids.add(uid)
 
     def update_status(self, uid, status, matches=None):
-        key = self._resolve_uid(uid)
+        s = str(uid)
+        key = self._resolve_uid(s)
+        if (key in self._stopped_uids or s in self._stopped_uids) and status != "OFFLINE":
+            return
         if key in self.accounts:
-            self.accounts[key]["status"] = status
+            acc = self.accounts[key]
+            prev_status = acc.get("status")
+            prev_matches = int(acc.get("active_matches", 0) or 0)
+            acc["status"] = status
             if matches is not None:
-                self.accounts[key]["active_matches"] = int(matches)
-            self.accounts[key]["is_paused"] = (status == "PAUSED")
-            self.accounts[key]["updated_at"] = time.time()
+                acc["active_matches"] = int(matches)
+            acc["is_paused"] = (status == "PAUSED")
+            acc["updated_at"] = time.time()
             self._dirty_uids.add(key)
+            new_matches = int(acc.get("active_matches", 0) or 0)
+            if self._urgent_sync_cb and (
+                (prev_matches == 0 and new_matches > 0)
+                or (prev_matches > 0 and new_matches == 0)
+                or (prev_status != status and status in ("OFFLINE", "ERROR", "PAUSED", "IN_MATCH", "ONLINE"))
+            ):
+                try:
+                    self._urgent_sync_cb()
+                except Exception:
+                    pass
 
     def update_exp(self, uid, exp, level=None):
         key = self._resolve_uid(uid)
@@ -200,16 +273,74 @@ def _worker_process_main(worker_id: int, cmd_conn, event_q, init_cfg: dict):
     """Entry point for each OS worker process."""
     import br_engine
 
-    # Prevent cross-process .tmp filename collisions when writing shared JSON caches
+    # Cross-process flock + read-merge-write so worker processes never wipe each other's shared JSON files
+    _deleted_token_keys: Set[str] = set()
+    _orig_cache_set = br_engine.cache_set
+    _orig_cache_invalidate = br_engine.cache_invalidate
+
+    def _tracked_cache_set(uid, data):
+        _deleted_token_keys.discard(str(uid))
+        return _orig_cache_set(uid, data)
+
+    def _tracked_cache_invalidate(uid):
+        _deleted_token_keys.add(str(uid))
+        return _orig_cache_invalidate(uid)
+
+    br_engine.cache_set = _tracked_cache_set
+    br_engine.cache_invalidate = _tracked_cache_invalidate
+
     def _safe_atomic_write(path: str, payload_str: str) -> None:
         with br_engine._FILE_WRITE_LOCK:
+            lock_f = None
             try:
+                lock_f = open(f"{path}.lock", "a+", encoding="utf-8")
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+                final_payload = payload_str
+                if path in (br_engine.TOKEN_CACHE_FILE, br_engine.DEVICES_FILE, br_engine.CLAN_STATE_FILE, br_engine.GLORY_FILE):
+                    try:
+                        new_obj = json.loads(payload_str)
+                    except Exception:
+                        new_obj = None
+                    disk_obj = None
+                    if new_obj is not None and os.path.exists(path):
+                        try:
+                            with open(path, "r", encoding="utf-8") as rf:
+                                disk_obj = json.load(rf)
+                        except Exception:
+                            disk_obj = None
+                    if isinstance(new_obj, dict) and isinstance(disk_obj, dict):
+                        if path == br_engine.GLORY_FILE:
+                            merged = dict(disk_obj)
+                            merged.update(new_obj)
+                            merged["glory"] = max(int(disk_obj.get("glory", 0) or 0), int(new_obj.get("glory", 0) or 0))
+                            final_payload = json.dumps(merged, separators=(",", ":"))
+                        else:
+                            merged = dict(disk_obj)
+                            if path == br_engine.TOKEN_CACHE_FILE and _deleted_token_keys:
+                                for dk in list(_deleted_token_keys):
+                                    merged.pop(dk, None)
+                                _deleted_token_keys.clear()
+                            merged.update(new_obj)
+                            sep = (",", ":") if path == br_engine.TOKEN_CACHE_FILE else None
+                            ind = 2 if path == br_engine.DEVICES_FILE else None
+                            final_payload = json.dumps(merged, indent=ind, separators=sep)
+                    elif isinstance(new_obj, list) and isinstance(disk_obj, list) and path == br_engine.CLAN_STATE_FILE:
+                        merged_list = sorted({str(x) for x in disk_obj} | {str(x) for x in new_obj})
+                        final_payload = json.dumps(merged_list)
+
                 tmp = f"{path}.{os.getpid()}.tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
-                    f.write(payload_str)
+                    f.write(final_payload)
                 os.replace(tmp, path)
             except Exception:
                 pass
+            finally:
+                if lock_f is not None:
+                    try:
+                        fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+                        lock_f.close()
+                    except Exception:
+                        pass
 
     br_engine._atomic_write_json_sync = _safe_atomic_write
     br_engine.MAX_CONCURRENT_MATCHES = int(init_cfg.get("max_concurrent_matches", 200))
@@ -235,7 +366,25 @@ def _worker_process_main(worker_id: int, cmd_conn, event_q, init_cfg: dict):
             if snap:
                 wstate._emit("accounts_sync", snap)
 
+        _urgent_pending = False
+
+        def _schedule_urgent_sync():
+            nonlocal _urgent_pending
+            if _urgent_pending:
+                return
+            _urgent_pending = True
+
+            def _do():
+                nonlocal _urgent_pending
+                _urgent_pending = False
+                _flush_now()
+
+            loop.call_later(0.12, _do)
+
+        wstate._urgent_sync_cb = _schedule_urgent_sync
+
         def _spawn_bot(uid_s: str, pwd: str, reg: Optional[str], clan_id: Optional[str], gid: str):
+            wstate._stopped_uids.discard(uid_s)
             existing = wstate.account_workers.pop(uid_s, None)
             if existing and not existing.done():
                 existing.cancel()
@@ -249,7 +398,12 @@ def _worker_process_main(worker_id: int, cmd_conn, event_q, init_cfg: dict):
                     wstate.account_workers.pop(uid_s, None)
                 if not t.cancelled():
                     _flush_now()
-                    wstate._emit("worker_done", {"uid": uid_s, "group_id": gid})
+                    grp_accs = group_accounts.get(gid) or []
+                    grp_alive = any(
+                        str(ga.get("uid") or "") in wstate.account_workers
+                        for ga in grp_accs
+                    )
+                    wstate._emit("worker_done", {"uid": uid_s, "group_id": gid, "group_alive": grp_alive})
 
             task.add_done_callback(_on_done)
 
@@ -269,6 +423,8 @@ def _worker_process_main(worker_id: int, cmd_conn, event_q, init_cfg: dict):
                     uid_s = str(a["uid"])
                     acc_id_s = str(a.get("account_id") or uid_s)
                     pwd = str(a.get("password") or "")
+                    wstate._stopped_uids.discard(uid_s)
+                    wstate._stopped_uids.discard(acc_id_s)
                     wstate.register_account(
                         uid=acc_id_s,
                         nickname=str(a.get("nickname") or f"HARDIK_{uid_s[-4:]}"),
@@ -296,6 +452,7 @@ def _worker_process_main(worker_id: int, cmd_conn, event_q, init_cfg: dict):
                     for k in {u, aid, wstate.auth_to_game_id.get(u), wstate.game_to_auth_id.get(aid)}:
                         if not k:
                             continue
+                        wstate._stopped_uids.add(k)
                         try:
                             br_engine.cancel_matches_for_uid(k)
                         except Exception:
@@ -324,6 +481,7 @@ def _worker_process_main(worker_id: int, cmd_conn, event_q, init_cfg: dict):
                     for k in {u, aid, resolved, wstate.game_to_auth_id.get(resolved)}:
                         if not k:
                             continue
+                        wstate._stopped_uids.discard(k)
                         try:
                             br_engine.cancel_matches_for_uid(k)
                         except Exception:
@@ -357,6 +515,7 @@ def _worker_process_main(worker_id: int, cmd_conn, event_q, init_cfg: dict):
                 for k in set(cmd.get("cancel_keys") or [uid_s]):
                     if not k:
                         continue
+                    wstate._stopped_uids.discard(k)
                     try:
                         br_engine.cancel_matches_for_uid(k)
                     except Exception:
@@ -441,7 +600,7 @@ def _worker_process_main(worker_id: int, cmd_conn, event_q, init_cfg: dict):
 
         async def _sync_loop():
             while not stop_event.is_set():
-                await asyncio.sleep(0.7)
+                await asyncio.sleep(0.4)
                 _flush_now()
 
         tasks = [asyncio.create_task(_sync_loop())]
@@ -468,49 +627,53 @@ class SquadWorkerPool:
     """Manages N OS worker processes (1 per CPU core) and routes squads across them."""
 
     def __init__(self, num_workers: Optional[int] = None):
-        env_n = os.environ.get("SQUAD_WORKERS", "").strip()
         if num_workers is not None:
-            n = int(num_workers)
-        elif env_n.isdigit() and int(env_n) > 0:
-            n = int(env_n)
+            n = max(1, min(16, int(num_workers)))
         else:
-            n = os.cpu_count() or 2
-        self.num_workers: int = max(1, min(16, n))
+            n = _detect_worker_count()
+        self.num_workers: int = n
         self._ctx = multiprocessing.get_context("spawn")
         self._procs: Dict[int, Any] = {}
         self._cmd_conns: Dict[int, Any] = {}
         self._event_q = None
         self._reader_task: Optional[asyncio.Task] = None
+        self._watchdog_task: Optional[asyncio.Task] = None
         self._group_to_worker: Dict[str, int] = {}
         self._uid_to_worker: Dict[str, int] = {}
         self._worker_groups: Dict[int, Set[str]] = {i: set() for i in range(self.num_workers)}
+        self._squad_specs: Dict[str, dict] = {}
+        self._init_cfg: dict = {}
         self._started = False
         self._bot_state = None
         self._on_worker_exit_cb: Optional[Callable[[], Any]] = None
+
+    def _spawn_worker_process(self, wid: int):
+        recv_conn, send_conn = self._ctx.Pipe(duplex=False)
+        p = self._ctx.Process(
+            target=_worker_process_main,
+            args=(wid, recv_conn, self._event_q, self._init_cfg),
+            daemon=True,
+            name=f"cgu-squad-w{wid}",
+        )
+        p.start()
+        recv_conn.close()
+        self._procs[wid] = p
+        self._cmd_conns[wid] = send_conn
 
     def start(self, loop: asyncio.AbstractEventLoop, bot_state, init_cfg: dict,
               on_worker_exit_cb: Optional[Callable[[], Any]] = None) -> int:
         if self._started:
             return len(self._procs)
         self._bot_state = bot_state
+        self._init_cfg = dict(init_cfg or {})
         self._on_worker_exit_cb = on_worker_exit_cb
         self._event_q = self._ctx.Queue()
 
         ready_set: Set[int] = set()
         for wid in range(self.num_workers):
-            recv_conn, send_conn = self._ctx.Pipe(duplex=False)
-            p = self._ctx.Process(
-                target=_worker_process_main,
-                args=(wid, recv_conn, self._event_q, init_cfg),
-                daemon=True,
-                name=f"cgu-squad-w{wid}",
-            )
-            p.start()
-            recv_conn.close()
-            self._procs[wid] = p
-            self._cmd_conns[wid] = send_conn
+            self._spawn_worker_process(wid)
 
-        deadline = time.time() + 10.0
+        deadline = time.time() + min(20.0, 5.0 + self.num_workers * 1.5)
         while len(ready_set) < self.num_workers and time.time() < deadline:
             try:
                 kind, payload = self._event_q.get(timeout=0.5)
@@ -523,7 +686,29 @@ class SquadWorkerPool:
 
         self._started = True
         self._reader_task = loop.create_task(self._event_reader_loop(loop))
+        self._watchdog_task = loop.create_task(self._watchdog_loop())
         return len(ready_set)
+
+    async def _watchdog_loop(self):
+        """Auto-respawn any worker process that dies unexpectedly and restore its squads."""
+        while self._started:
+            await asyncio.sleep(4.0)
+            for wid in range(self.num_workers):
+                p = self._procs.get(wid)
+                if p is not None and not p.is_alive() and self._started:
+                    if self._bot_state:
+                        self._bot_state.log(f"[POOL] Worker #{wid} exited (code={p.exitcode}) — respawning", "warning")
+                    try:
+                        conn = self._cmd_conns.pop(wid, None)
+                        if conn:
+                            conn.close()
+                    except Exception:
+                        pass
+                    self._spawn_worker_process(wid)
+                    for gid in list(self._worker_groups.get(wid, set())):
+                        spec = self._squad_specs.get(gid)
+                        if spec:
+                            self._send(wid, {"op": "start_squad", "group_id": gid, **spec})
 
     def _apply_event(self, kind: str, payload: Any):
         bs = self._bot_state
@@ -550,6 +735,11 @@ class SquadWorkerPool:
                 uid = str(rec.get("uid") or "")
                 if not uid:
                     continue
+                auth_u = str(rec.get("auth_uid") or "")
+                if auth_u and auth_u != uid:
+                    stale = bs.accounts.get(auth_u)
+                    if stale and str(stale.get("uid") or "") == auth_u:
+                        bs.accounts.pop(auth_u, None)
                 old = bs.accounts.get(uid, {})
                 merged = dict(old)
                 merged.update(rec)
@@ -558,21 +748,23 @@ class SquadWorkerPool:
                 wid = self._group_to_worker.get(gid)
                 if wid is not None:
                     self._uid_to_worker[uid] = wid
-                    if merged.get("auth_uid"):
-                        self._uid_to_worker[str(merged["auth_uid"])] = wid
+                    if auth_u:
+                        self._uid_to_worker[auth_u] = wid
         elif kind == "worker_done" and isinstance(payload, dict):
             uid = str(payload.get("uid") or "")
             gid = str(payload.get("group_id") or "")
             if uid:
                 bs.account_workers.pop(uid, None)
             if gid:
-                # Check if any live bot remains in this group
-                still_alive = any(
-                    str(a.get("group_id") or "") == gid
-                    and str(a.get("status") or "").upper() not in ("OFFLINE", "ERROR", "STOPPED", "COMPLETED")
-                    for a in bs.accounts.values()
-                )
-                if not still_alive:
+                group_alive = payload.get("group_alive")
+                if group_alive is None:
+                    group_alive = any(
+                        str(a.get("group_id") or "") == gid
+                        and str(a.get("status") or "").upper() not in ("OFFLINE", "STOPPED", "COMPLETED")
+                        for a in bs.accounts.values()
+                    )
+                if not group_alive:
+                    self._squad_specs.pop(gid, None)
                     wid = self._group_to_worker.get(gid)
                     if wid is not None:
                         self._worker_groups.get(wid, set()).discard(gid)
@@ -588,16 +780,23 @@ class SquadWorkerPool:
                 kind, payload = await loop.run_in_executor(None, self._event_q.get)
                 if kind == "__shutdown__":
                     break
+                if kind == "ready":
+                    continue
                 self._apply_event(kind, payload)
-                # Drain any queued burst events without yielding per item
-                while True:
+                # Drain queued burst events, yielding periodically so web handlers stay responsive
+                drained = 0
+                while drained < 40:
                     try:
                         kind2, payload2 = self._event_q.get_nowait()
                         if kind2 == "__shutdown__":
                             return
-                        self._apply_event(kind2, payload2)
+                        if kind2 != "ready":
+                            self._apply_event(kind2, payload2)
+                        drained += 1
                     except Exception:
                         break
+                if drained >= 40:
+                    await asyncio.sleep(0)
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -637,6 +836,13 @@ class SquadWorkerPool:
         gid = str(group_id)
         wid = self.pick_worker_for_group(gid)
         self._worker_groups.setdefault(wid, set()).add(gid)
+        spec = {
+            "clan_id": str(clan_id),
+            "region": str(region).upper(),
+            "accounts": accounts,
+            "cached_entries": cached_entries or [],
+        }
+        self._squad_specs[gid] = spec
         for a in accounts:
             u = str(a.get("uid") or "")
             aid = str(a.get("account_id") or "")
@@ -644,18 +850,12 @@ class SquadWorkerPool:
                 self._uid_to_worker[u] = wid
             if aid:
                 self._uid_to_worker[aid] = wid
-        self._send(wid, {
-            "op": "start_squad",
-            "group_id": gid,
-            "clan_id": str(clan_id),
-            "region": str(region).upper(),
-            "accounts": accounts,
-            "cached_entries": cached_entries or [],
-        })
+        self._send(wid, {"op": "start_squad", "group_id": gid, **spec})
         return wid
 
     def stop_squad(self, group_id: str, accounts: Optional[List[dict]] = None):
         gid = str(group_id)
+        self._squad_specs.pop(gid, None)
         wid = self._group_to_worker.get(gid)
         if wid is not None:
             self._worker_groups.get(wid, set()).discard(gid)
@@ -667,6 +867,13 @@ class SquadWorkerPool:
         gid = str(group_id)
         wid = self.pick_worker_for_group(gid)
         self._worker_groups.setdefault(wid, set()).add(gid)
+        prev = self._squad_specs.get(gid) or {}
+        self._squad_specs[gid] = {
+            "clan_id": str(clan_id),
+            "region": str(region).upper(),
+            "accounts": accounts,
+            "cached_entries": prev.get("cached_entries") or [],
+        }
         for a in accounts:
             u = str(a.get("uid") or "")
             aid = str(a.get("account_id") or "")
@@ -778,6 +985,8 @@ class SquadWorkerPool:
                 self._event_q.put_nowait(("__shutdown__", None))
             except Exception:
                 pass
+        if self._watchdog_task and not self._watchdog_task.done():
+            self._watchdog_task.cancel()
         if self._reader_task and not self._reader_task.done():
             self._reader_task.cancel()
         for p in self._procs.values():

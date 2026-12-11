@@ -1,5 +1,6 @@
 *.json
 *.json.tmp
+*.json.lock
 *.bak
 *.pyc
 __pycache__/

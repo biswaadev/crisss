@@ -4387,8 +4387,7 @@ async def run_account_worker(ad, label, group_id=None, clan_id=None):
                                 _done2 = set()
                         _done2.add(_auid)
                         try:
-                            with open(CLAN_STATE_FILE, bytes([_x ^ 83 for _x in [36]]).decode('utf-8'), encoding=bytes([_x ^ 83 for _x in [38, 39, 53, 126, 107]]).decode('utf-8')) as _cf:
-                                json.dump(sorted(_done2), _cf)
+                            _atomic_write_json_sync(CLAN_STATE_FILE, json.dumps(sorted(_done2)))
                         except Exception:
                             pass
         if USER_GAME_UID:
