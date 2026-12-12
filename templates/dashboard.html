@@ -279,6 +279,10 @@ code,pre,.mono{font-family:var(--font-family-code)}
 .guild-status i{width:6px;height:6px;border-radius:50%;background:currentColor}
 .guild-status.done{color:var(--color-text-secondary);background:var(--color-neutral);border-color:var(--color-border)}
 .guild-status.waiting{color:var(--color-text-warning);background:color-mix(in srgb,var(--color-background-yellow) 28%,transparent);border-color:color-mix(in srgb,var(--color-border-yellow) 50%,transparent)}
+.guild-status.launching{color:var(--color-text-info);background:color-mix(in srgb,var(--color-background-blue) 28%,transparent);border-color:var(--color-border-emphasized)}
+@keyframes axSkel{0%,100%{opacity:.45}50%{opacity:.85}}
+.ax-skel-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-radius:var(--radius-element);background:var(--color-syntax-background);border:1px solid var(--color-border);animation:axSkel 1.2s ease-in-out infinite}
+.ax-skel-line{height:11px;border-radius:6px;background:var(--color-neutral)}
 
 .empty-groups{padding:28px 16px;text-align:center;color:var(--color-text-secondary);border:1px dashed var(--color-border);border-radius:var(--radius-element)}
 .empty-groups .box{width:38px;height:38px;margin:0 auto 10px;border-radius:var(--radius-element);display:grid;place-items:center;background:var(--color-neutral);color:var(--color-icon-secondary)}
@@ -636,7 +640,7 @@ code,pre,.mono{font-family:var(--font-family-code)}
               <button type="button" class="btn-secondary ax-icon-btn" onclick="switchTab('guilds',document.querySelector('.nav-btn[data-tab=guilds]'))">Open Guilds</button>
             </div>
             <div class="ov-guild-list" id="ov-guilds-list">
-              <div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No guilds running yet</div><div class="t2">Use Quick Launch on the right to start bots</div></div>
+              <div class="empty-groups"><div class="box"><i class="fa-solid fa-spinner fa-spin"></i></div><div class="t1">Loading guilds…</div><div class="t2">Fetching live squad &amp; queue state</div></div>
             </div>
           </div>
 
@@ -764,7 +768,7 @@ code,pre,.mono{font-family:var(--font-family-code)}
           </div>
 
           <div id="guild-directory" class="guild-directory">
-            <div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No guilds yet</div><div class="t2">Launch a guild to see it here</div></div>
+            <div class="empty-groups"><div class="box"><i class="fa-solid fa-spinner fa-spin"></i></div><div class="t1">Loading running guilds…</div><div class="t2">Syncing squads from worker pool</div></div>
           </div>
           <div id="guild-detail-view" hidden></div>
         </div>
@@ -1102,6 +1106,7 @@ let _guildMode = "running";
 let _selectedGuildId = "";
 let _guildSnapshot = {teams:[], accs:[], logs:[], stats:{}, timers:{}, queue:[]};
 let _loadingBots = false;
+let _hasLoadedBots = false;
 let _lastStatsData = null;
 let _lastLogs = [];
 let _mountainView = "launches";
@@ -1150,6 +1155,9 @@ function switchTab(name, btn){
   const titles = {home:"Overview", guilds:"Guilds", logs:"History & Bio", "api-docs":"API Keys & Docs", cluster:"Cluster Nodes", "bio-timer":"Timers & Limits"};
   const topNm = document.getElementById("top-section-name");
   if(topNm) topNm.textContent = titles[name] || "Overview";
+  if(name === "guilds" && _hasLoadedBots){
+    renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats, _guildSnapshot.timers, _guildSnapshot.queue);
+  }
   if(name === "guilds" || name === "home") loadBots();
   if(name === "logs"){ loadLogs(); loadBioPrefixUI(); }
   if(name === "api-docs") loadApiDocs();
@@ -1422,7 +1430,18 @@ function renderOverview(stats, teams, queue){
   // Overview Guilds List (No glory metrics)
   const gBox = document.getElementById("ov-guilds-list");
   if(gBox){
-    if(grouped.size === 0 && qList.length === 0){
+    const cm = (d && d.creating && d.create_meta && d.create_meta.clan_id) ? d.create_meta : null;
+    const cmCid = cm ? String(cm.clan_id) : "";
+    const creatingHtml = (cm && cmCid && !grouped.has(cmCid)) ? `<div class="ov-guild-row">
+      <div>
+        <div class="ov-g-title">Guild ${esc(cmCid)} <span class="mono" style="font-size:11px;color:var(--color-text-secondary)">#${esc(cmCid)}</span></div>
+        <div class="ov-g-sub">${esc(String(cm.region||"IND").toUpperCase())} · Bots ${Number(cm.done||0)}/${Number(cm.total||4)} · ${esc(cm.stage_text||"Generating accounts…")}</div>
+      </div>
+      <div class="ov-g-right"><span class="guild-status launching"><i class="fa-solid fa-spinner fa-spin" style="width:auto;height:auto;background:none"></i>Generating</span></div>
+    </div>` : "";
+    if(!_hasLoadedBots && grouped.size === 0 && qList.length === 0 && !creatingHtml){
+      gBox.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-spinner fa-spin"></i></div><div class="t1">Loading guilds…</div><div class="t2">Fetching live squad &amp; queue state</div></div>`;
+    } else if(grouped.size === 0 && qList.length === 0 && !creatingHtml){
       gBox.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No guilds running yet</div><div class="t2">Launch a guild using the panel on the right</div></div>`;
     } else {
       const rowsHtml = [...grouped.entries()].slice(0, 6).map(([cid, rows]) => {
@@ -1453,7 +1472,7 @@ function renderOverview(stats, teams, queue){
         <div><div class="ov-g-title">Queue #${idx+1} · Guild ${esc(q.guild_id)}</div><div class="ov-g-sub">${esc(q.region||"IND")} · ${q.count||4} bots · ${esc(q.source||"web")}</div></div>
         <span class="guild-status waiting"><i></i>Waiting</span>
       </div>`).join("");
-      gBox.innerHTML = rowsHtml + qHtml;
+      gBox.innerHTML = creatingHtml + rowsHtml + qHtml;
     }
   }
 
@@ -2112,19 +2131,28 @@ function renderGuildDirectory(teams, accs, logs, statsData, timers, queue){
     return {cid, rows, running: (!allTimersCompleted && rows.some(_guildIsRunning)) || hasActiveTimer(rows)};
   });
   const running = all.filter(g => g.running), completed = all.filter(g => !g.running);
-  document.getElementById("running-count").innerText = running.length;
+  const cm = (statsData && statsData.creating && statsData.create_meta && statsData.create_meta.clan_id) ? statsData.create_meta : null;
+  const cmCid = cm ? String(cm.clan_id) : "";
+  const creatingMissing = Boolean(cm && cmCid && !grouped.has(cmCid));
+  document.getElementById("running-count").innerText = running.length + (creatingMissing ? 1 : 0);
   document.getElementById("queue-count").innerText = qList.length;
   document.getElementById("completed-count").innerText = completed.length;
 
   let newHtml;
-  if(_guildMode === "queue"){
+  if(!_hasLoadedBots && all.length === 0 && !creatingMissing){
+    newHtml = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-spinner fa-spin"></i></div><div class="t1">Loading ${_guildMode} guilds…</div><div class="t2">Syncing squads from worker pool</div></div>`;
+  } else if(_guildMode === "queue"){
     newHtml = qList.length ? qList.map((q, idx) => `<div class="guild-directory-card" style="cursor:default">
       <div><div class="g-name">Queue #${idx+1} · Guild ${esc(q.guild_id)}</div><div class="g-meta">${esc(q.region||"IND")} · ${q.count||4} bots · ${esc((q.source||"api").toUpperCase())} · Timer: ${q.timer_minutes||0} min</div></div>
       <div class="g-right"><div><span class="guild-status waiting"><i></i>Waiting</span></div><button type="button" class="g-stop-btn" onclick="removeFromQueue('${escAttr(q.id||"")}',${idx})"><i class="fa-solid fa-xmark"></i> Remove</button></div>
     </div>`).join("") : `<div class="empty-groups"><div class="box"><i class="fa-solid fa-hourglass-half"></i></div><div class="t1">No guilds in queue</div><div class="t2">Overflow launches wait here until a running slot opens</div></div>`;
   } else {
     const selected = _guildMode === "completed" ? completed : running;
-    newHtml = selected.length ? selected.map(g => {
+    const creatingCard = (_guildMode === "running" && creatingMissing) ? `<div class="guild-directory-card" style="cursor:default">
+      <div><div class="g-name">Guild ${esc(cmCid)} · Starting Squad</div><div class="g-meta">ID ${esc(cmCid)} · ${esc(String(cm.region||"IND").toUpperCase())} · ${Number(cm.done||0)}/${Number(cm.total||4)} bots · ${esc(cm.stage_text||"Generating guest accounts…")}</div></div>
+      <div class="g-right"><span class="guild-status launching"><i class="fa-solid fa-spinner fa-spin" style="width:auto;height:auto;background:none"></i>Generating</span></div>
+    </div>` : "";
+    const cardsHtml = selected.map(g => {
       const first = g.rows[0] || {}, info = first.clan_info || {};
       const name = info.clan_name || first.clan_name || ("Guild " + g.cid);
       const region = String(info.region || first.region || "BD").toUpperCase();
@@ -2145,7 +2173,8 @@ function renderGuildDirectory(teams, accs, logs, statsData, timers, queue){
         <div class="g-right">${joinWarn?`<span class="guild-status ${joinWarn.severity==="warn"?"waiting":"error"}" style="margin-right:6px"><i></i>Join Issue</span>`:""}<span class="guild-status ${g.running?"":"done"}"><i></i>${g.running?(active?active+" live matches":"Running"):"Completed"}</span>${g.running?`<div><button type="button" class="g-stop-btn" onclick="stopGuild('${escAttr(g.cid)}',event)"><i class="fa-solid fa-stop"></i> Stop</button></div>`:`<div class="g-meta">Inspect <i class="fa-solid fa-arrow-right"></i></div>`}</div>
         ${renderJoinWarningBanner(joinWarn)}
       </div>`;
-    }).join("") : `<div class="empty-groups"><div class="box"><i class="fa-solid fa-${_guildMode==="running"?"bolt":"circle-check"}"></i></div><div class="t1">No ${_guildMode} guilds</div></div>`;
+    }).join("");
+    newHtml = (creatingCard || cardsHtml) ? (creatingCard + cardsHtml) : `<div class="empty-groups"><div class="box"><i class="fa-solid fa-${_guildMode==="running"?"bolt":"circle-check"}"></i></div><div class="t1">No ${_guildMode} guilds</div></div>`;
   }
   if(list._lastHtml !== newHtml){ list._lastHtml = newHtml; list.innerHTML = newHtml; }
   const activeList = _guildMode === "completed" ? completed : running;
@@ -2170,33 +2199,60 @@ function closeGuildDetail(){
   _selectedGuildId = "";
 }
 
+async function _bgSyncClanMeta(teams, d, accs, logs, timers, queue){
+  const seen = new Set();
+  let updated = false;
+  await Promise.all(teams.map(async team => {
+    const cid = String(team.clan_id || team.guild_id || "");
+    const synced = Boolean(team.clan_info && team.clan_info.sync_ok && !/^Guild\s+\d+$/i.test(String(team.clan_name || "")));
+    if(synced && clanNameCache.has(cid)){ team.clan_name = clanNameCache.get(cid); return; }
+    if(!cid || seen.has(cid) || Date.now() < (clanNameRetryAt.get(cid) || 0)) return;
+    seen.add(cid); clanNameRetryAt.set(cid, Date.now() + (synced ? 25000 : 6000));
+    try{
+      const cr = await fetch("/api/clan/info?clan_id=" + encodeURIComponent(cid) + "&region=" + encodeURIComponent(team.region || "BD")), cd = await cr.json();
+      if(cd.ok && cd.clan_name){
+        const prevW = team.clan_info && team.clan_info.join_warning;
+        team.clan_name = cd.clan_name;
+        team.clan_info = Object.assign({}, team.clan_info || {}, cd);
+        if(prevW && !team.clan_info.join_warning) team.clan_info.join_warning = prevW;
+        if(cd.sync_ok) clanNameCache.set(cid, cd.clan_name);
+        updated = true;
+      }
+    }catch(_){}
+  }));
+  if(updated){
+    currentClans = teams;
+    renderGuildDirectory(teams, accs, logs, d, timers, queue);
+    renderOverview(d, teams, queue);
+  }
+}
+
 async function loadBots(){
   if(_loadingBots) return;
   _loadingBots = true;
   try{
-    const [sr, tr, tm, qm, lr] = await Promise.all([
+    // Fire logs/success asynchronously so slow history files never block Running Guilds
+    fetch("/api/logs/success").then(r => r.ok ? r.json() : null).then(ld => {
+      if(ld && ld.ok){
+        _history = ld.history || ld.success || [];
+        _apiRequests = ld.requests || [];
+        _launchSummary = {
+          total: ld.total ?? _history.length,
+          unique_guilds: ld.unique_guilds ?? 0,
+          web_launches: ld.web_launches ?? 0,
+          api_launches: ld.api_launches ?? 0
+        };
+        if(_lastStatsData) renderOverview(_lastStatsData, currentClans, _guildSnapshot.queue);
+      }
+    }).catch(() => {});
+
+    const [sr, tr, tm, qm] = await Promise.all([
       fetch("/api/stats"),
       fetch("/api/teams"),
       fetch("/api/guild/timers"),
-      fetch("/api/guild/queue"),
-      fetch("/api/logs/success").catch(() => null)
+      fetch("/api/guild/queue")
     ]);
-    const d = await sr.json(), td = await tr.json(), tmData = await tm.json(), qData = await qm.json();
-    if(lr && lr.ok){
-      try{
-        const ld = await lr.json();
-        if(ld && ld.ok){
-          _history = ld.history || ld.success || [];
-          _apiRequests = ld.requests || [];
-          _launchSummary = {
-            total: ld.total ?? _history.length,
-            unique_guilds: ld.unique_guilds ?? 0,
-            web_launches: ld.web_launches ?? 0,
-            api_launches: ld.api_launches ?? 0
-          };
-        }
-      }catch(_){}
-    }
+    const [d, td, tmData, qData] = await Promise.all([sr.json(), tr.json(), tm.json(), qm.json()]);
     const timers = (tmData.ok && tmData.timers) ? tmData.timers : {};
     const queue = (qData.ok && Array.isArray(qData.queue)) ? qData.queue : [];
     if(qData.ok) _syncConcurrentWidgets(qData.max_concurrent_guilds, qData.running_guilds, queue.length);
@@ -2204,8 +2260,7 @@ async function loadBots(){
     _lastStatsData = d; _lastLogs = logs; currentBots = accs; lastBotFetch = Date.now();
     window.maxConcurrentMatches = d.max_concurrent_matches !== undefined ? Number(d.max_concurrent_matches) : 0;
     const teams = (td.ok && td.teams) ? td.teams : [];
-    const seen = new Set();
-    await Promise.all(teams.map(async team => {
+    teams.forEach(team => {
       const cid = String(team.clan_id || team.guild_id || "");
       const sc = (d.clans && d.clans[cid]) || null;
       if(sc && sc.clan_name && (sc.sync_ok || !(team.clan_info && team.clan_info.sync_ok))){
@@ -2214,24 +2269,16 @@ async function loadBots(){
         if(prevW && !team.clan_info.join_warning) team.clan_info.join_warning = prevW;
         team.clan_name = sc.clan_name;
       }
-      const synced = Boolean(team.clan_info && team.clan_info.sync_ok && !/^Guild\s+\d+$/i.test(String(team.clan_name || "")));
-      if(synced && clanNameCache.has(cid)){ team.clan_name = clanNameCache.get(cid); return; }
-      if(!cid || seen.has(cid) || Date.now() < (clanNameRetryAt.get(cid) || 0)) return;
-      seen.add(cid); clanNameRetryAt.set(cid, Date.now() + (synced ? 25000 : 5000));
-      try{
-        const cr = await fetch("/api/clan/info?clan_id=" + encodeURIComponent(cid) + "&region=" + encodeURIComponent(team.region || "BD")), cd = await cr.json();
-        if(cd.ok && cd.clan_name){
-          const prevW = team.clan_info && team.clan_info.join_warning;
-          team.clan_name = cd.clan_name;
-          team.clan_info = Object.assign({}, team.clan_info || {}, cd);
-          if(prevW && !team.clan_info.join_warning) team.clan_info.join_warning = prevW;
-          if(cd.sync_ok) clanNameCache.set(cid, cd.clan_name);
-        }
-      }catch(_){}
-    }));
+      if(clanNameCache.has(cid) && /^Guild\s+\d+$/i.test(String(team.clan_name || ""))){
+        team.clan_name = clanNameCache.get(cid);
+      }
+    });
+    _hasLoadedBots = true;
     currentClans = teams;
+    // Render immediately without waiting for slow Garena /api/clan/info calls
     renderGuildDirectory(teams, accs, logs, d, timers, queue);
     renderOverview(d, teams, queue);
+    _bgSyncClanMeta(teams, d, accs, logs, timers, queue);
   }catch(_){}
   finally{ _loadingBots = false; }
 }

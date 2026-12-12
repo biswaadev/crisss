@@ -193,6 +193,7 @@ KEYSTREAM = bytes([0x30,0x30,0x30,0x32,0x30,0x31,0x37,0x30,0x30,0x30,0x30,0x30,0
 
 _VERSION_CONFIG_CACHE: Dict[str, Tuple[str, str, str, str, str]] = {}
 _VERCFG_SIGN_CACHE: Dict[str, str] = {}
+_VERSION_CFG_LOCK = threading.Lock()
 DEFAULT_VERCFG_SIGN = "1.ca0297f5195a4bdf"
 
 
@@ -327,10 +328,19 @@ def _save_device_entry(uid_key: str, device_id: str, client_ip: str, dev_tuple: 
 
 
 def generate_random_name(prefix: str = "JXE") -> str:
-    clean_pfx = (prefix or "JXE").strip().rstrip("_")
+    # Free Fire MajorRegister enforces <=12 chars and rejects whitespace/special symbols
+    raw_pfx = re.sub(r"[^A-Za-z0-9_]", "", (prefix or "").replace(" ", "_").replace("-", "_"))
+    clean_pfx = raw_pfx.strip("_") or "JXE"
     chars = string.ascii_uppercase + string.digits
-    suffix = "".join(random.choices(chars, k=5))
-    return f"{clean_pfx}_{suffix}"
+    if len(clean_pfx) <= 6:
+        suf_len = 5
+    elif len(clean_pfx) <= 8:
+        suf_len = 3
+    else:
+        clean_pfx = clean_pfx[:7].rstrip("_") or "JXE"
+        suf_len = 4
+    suffix = "".join(random.choices(chars, k=suf_len))
+    return f"{clean_pfx}_{suffix}"[:12]
 
 
 def generate_password() -> str:
@@ -341,44 +351,53 @@ def fetch_version_config(region: str = "BD", session: Optional[requests.Session]
     reg = region.upper()
     if reg in _VERSION_CONFIG_CACHE:
         return _VERSION_CONFIG_CACHE[reg]
+    with _VERSION_CFG_LOCK:
+        if reg in _VERSION_CONFIG_CACHE:
+            return _VERSION_CONFIG_CACHE[reg]
+        app_version = "1.134.1"
+        s = requests.Session()
+        s.verify = False
+        s.trust_env = False
+        try:
+            ps = s.get("https://play.google.com/store/apps/details?id=com.dts.freefireth&hl=en&gl=US",
+                       headers={"User-Agent": "Mozilla/5.0"}, timeout=3, verify=False)
+            if ps.status_code == 200:
+                matches = re.findall(r'\[\[\["(\d+\.\d+\.\d+)"\]\]', ps.text)
+                if matches:
+                    best = max(matches, key=lambda v: tuple(int(x) for x in v.split(".")))
+                    if tuple(int(x) for x in best.split(".")) >= (1, 134, 1):
+                        app_version = best
+        except Exception:
+            pass
+        lang = Config.REGION_LANG.get(reg, "en")
+        url = (
+            f"https://version.ggwhitehawk.com/live/ver.php?version={app_version}"
+            f"&lang={lang}&device=android&channel=android&appstore=googleplay"
+            f"&region={reg}&whitelist_version=1.3.0&whitelist_sp_version=1.0.0"
+        )
+        res = ("OB55", "1.134.21", "https://loginbp.ppmainecoonghj.com/", "https://ffmconnect.ppmainecoonghj.com", app_version)
+        try:
+            r = s.get(url, timeout=3, verify=False)
+            if r.status_code == 200:
+                j = r.json()
+                server_url = j.get("server_url") or "https://loginbp.ppmainecoonghj.com/"
+                remote_version = j.get("remote_version") or "1.134.21"
+                latest_release = j.get("latest_release_version") or "OB55"
+                gops = [u.strip() for u in j.get("gop_url", "").split(";") if u.strip()]
+                gop_1 = gops[0] if gops else "https://ffmconnect.ppmainecoonghj.com"
+                if j.get("vercfg_sign"):
+                    _VERCFG_SIGN_CACHE[reg] = str(j["vercfg_sign"])
+                res = (latest_release, remote_version, server_url, gop_1, app_version)
+        except Exception:
+            pass
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
 
-    app_version = "1.134.1"
-    s = session or requests.Session()
-    try:
-        ps = s.get("https://play.google.com/store/apps/details?id=com.dts.freefireth&hl=en&gl=US",
-                   headers={"User-Agent": "Mozilla/5.0"}, timeout=5, verify=False)
-        if ps.status_code == 200:
-            matches = re.findall(r'\[\[\["(\d+\.\d+\.\d+)"\]\]', ps.text)
-            if matches:
-                best = max(matches, key=lambda v: tuple(int(x) for x in v.split(".")))
-                if tuple(int(x) for x in best.split(".")) >= (1, 134, 1):
-                    app_version = best
-    except Exception:
-        pass
-    lang = Config.REGION_LANG.get(reg, "en")
-    url = (
-        f"https://version.ggwhitehawk.com/live/ver.php?version={app_version}"
-        f"&lang={lang}&device=android&channel=android&appstore=googleplay"
-        f"&region={reg}&whitelist_version=1.3.0&whitelist_sp_version=1.0.0"
-    )
-    res = ("OB55", "1.134.21", "https://loginbp.ppmainecoonghj.com/", "https://ffmconnect.ppmainecoonghj.com", app_version)
-    try:
-        r = s.get(url, timeout=5, verify=False)
-        if r.status_code == 200:
-            j = r.json()
-            server_url = j.get("server_url") or "https://loginbp.ppmainecoonghj.com/"
-            remote_version = j.get("remote_version") or "1.134.21"
-            latest_release = j.get("latest_release_version") or "OB55"
-            gops = [u.strip() for u in j.get("gop_url", "").split(";") if u.strip()]
-            gop_1 = gops[0] if gops else "https://ffmconnect.ppmainecoonghj.com"
-            if j.get("vercfg_sign"):
-                _VERCFG_SIGN_CACHE[reg] = str(j["vercfg_sign"])
-            res = (latest_release, remote_version, server_url, gop_1, app_version)
-    except Exception:
-        pass
-
-    _VERSION_CONFIG_CACHE[reg] = res
-    return res
+        _VERSION_CONFIG_CACHE[reg] = res
+        return res
 
 
 # ==================== PAYLOAD PROFILES (RishuXMaJor-style) ====================
@@ -660,7 +679,7 @@ class GarenaClient:
         }
         for _ in range(retries):
             try:
-                r = self.session.post(url, data=body, headers=headers, timeout=15, verify=False)
+                r = self.session.post(url, data=body, headers=headers, timeout=10, verify=False)
                 if self._check_rate_limit(r):
                     return None
                 if r.status_code != 200:
@@ -679,6 +698,9 @@ class GarenaClient:
                 uid = d.get("data", {}).get("uid")
                 if uid:
                     return str(uid)
+            except (requests.exceptions.ProxyError, requests.exceptions.ConnectTimeout) as e:
+                self.last_error = f"register_guest {type(e).__name__}"
+                return None
             except Exception as e:
                 self.last_error = f"register_guest {type(e).__name__}"
                 time.sleep(0.1)
@@ -704,7 +726,7 @@ class GarenaClient:
         }
         for _ in range(retries):
             try:
-                r = self.session.post(url, data=payload, headers=headers, timeout=30, verify=False)
+                r = self.session.post(url, data=payload, headers=headers, timeout=12, verify=False)
                 if self._check_rate_limit(r):
                     return None
                 if r.status_code != 200:
@@ -720,6 +742,9 @@ class GarenaClient:
                         "open_id": oi,
                         "platform": 4,
                     }
+            except (requests.exceptions.ProxyError, requests.exceptions.ConnectTimeout) as e:
+                self.last_error = f"get_token {type(e).__name__}"
+                return None
             except Exception as e:
                 self.last_error = f"get_token {type(e).__name__}"
                 time.sleep(0.1)
@@ -762,7 +787,7 @@ class GarenaClient:
         }
         for _ in range(retries):
             try:
-                r = self.session.post(Config.URL_MAJOR_REGISTER, data=encrypted, headers=headers, timeout=30, verify=False)
+                r = self.session.post(Config.URL_MAJOR_REGISTER, data=encrypted, headers=headers, timeout=12, verify=False)
                 if self._check_rate_limit(r):
                     return None
                 if r.status_code != 200:
@@ -778,6 +803,8 @@ class GarenaClient:
                 if "3" in parsed:
                     v = parsed["3"]
                     return int(v["data"] if isinstance(v, dict) else v)
+            except (requests.exceptions.ProxyError, requests.exceptions.ConnectTimeout):
+                return None
             except Exception:
                 time.sleep(0.1)
         return None
@@ -1043,7 +1070,8 @@ class AccountGenerator:
                 nick = generate_random_name(prefix)
                 account_id = api.send_major_register(nick, access_token, open_id, region)
                 if not account_id:
-                    # retry MajorRegister once with different device
+                    # retry MajorRegister once with a fresh nick/device
+                    nick = generate_random_name(prefix)
                     dev_tuple = random.choice(DEVICES)
                     dev_prof = {
                         "model": dev_tuple[0],
@@ -1051,6 +1079,10 @@ class AccountGenerator:
                         "gpu_renderer": dev_tuple[2],
                         "gpu_version": dev_tuple[3],
                     }
+                    account_id = api.send_major_register(nick, access_token, open_id, region)
+                if not account_id:
+                    # Guaranteed-safe fallback nick if custom API prefix still triggers name rejection
+                    nick = generate_random_name("JXE")
                     account_id = api.send_major_register(nick, access_token, open_id, region)
                 if not account_id:
                     last_reason = api.last_error or "major_register failed"
@@ -1250,9 +1282,12 @@ class AccountGenerator:
         callback=None,
     ) -> List[Dict[str, Any]]:
         """
-        Generate multiple accounts concurrently (Default: 4 accounts, JXE prefix, Active mode).
+        Generate multiple accounts concurrently and backfill any failed slots so
+        count bots are reliably produced without rate-limit dropoffs.
         """
         results: List[Dict[str, Any]] = []
+        seen_uids = set()
+        res_lock = threading.Lock()
         cb_lock = threading.Lock()
 
         def _emit(msg: str):
@@ -1260,32 +1295,61 @@ class AccountGenerator:
                 with cb_lock:
                     callback(msg)
 
+        def _record_acc(acc: Optional[Dict[str, Any]], label: str) -> bool:
+            if not acc or not acc.get("uid"):
+                return False
+            uid_k = str(acc["uid"])
+            with res_lock:
+                if uid_k in seen_uids or len(results) >= count:
+                    return False
+                seen_uids.add(uid_k)
+                results.append(acc)
+            _emit(f"[OK] [{label}] Created: {acc.get('name')} | UID: {uid_k} | Status: {acc.get('status')}")
+            return True
+
         mode_label = "Active" if active_mode else "Non-Active"
         _emit(f"Initializing JXE {mode_label} Guest Generation ({count} accounts, Region: {region})...")
+        # Pre-warm version config once before parallel workers start
+        fetch_version_config(region)
 
-        def _worker(idx: int) -> Optional[Dict[str, Any]]:
-            _emit(f"[Account {idx}/{count}] Generating guest credentials ({prefix}_)...")
+        def _worker(slot_num: int, stagger_idx: int) -> Optional[Dict[str, Any]]:
+            # Small stagger prevents simultaneous register_guest rate-limit bursts
+            if stagger_idx > 0:
+                time.sleep(stagger_idx * 0.22 + random.uniform(0.02, 0.12))
+            _emit(f"[Account {slot_num}/{count}] Generating guest credentials ({prefix}_)...")
             acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode, callback=_emit)
-            if acc:
-                _emit(f"[OK] [Account {idx}/{count}] Created: {acc.get('name')} | UID: {acc.get('uid')} | Status: {acc.get('status')}")
+            if _record_acc(acc, f"Account {slot_num}/{count}"):
                 return acc
-            _emit(f"[WARN] [Account {idx}/{count}] Generation failed, retrying...")
+            _emit(f"[WARN] [Account {slot_num}/{count}] Generation failed, retrying...")
+            time.sleep(0.4 + random.uniform(0.1, 0.35))
             retry_acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode, callback=_emit)
-            if retry_acc:
-                _emit(f"[OK] [Account {idx}/{count}] Created: {retry_acc.get('name')} | UID: {retry_acc.get('uid')}")
-                return retry_acc
-            return None
+            _record_acc(retry_acc, f"Account {slot_num}/{count}")
+            return retry_acc
 
-        max_workers = min(max(1, count), 8)
+        max_workers = min(max(1, count), 4)
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = [pool.submit(_worker, idx) for idx in range(1, count + 1)]
+            futures = [pool.submit(_worker, idx, idx - 1) for idx in range(1, count + 1)]
             for fut in as_completed(futures):
                 try:
-                    acc = fut.result()
-                    if acc:
-                        results.append(acc)
+                    fut.result()
                 except Exception:
                     pass
+
+        # Backfill loop: top up any missing bots (fixes 2-3/4 partial generation under bursts)
+        for rnd in range(1, 4):
+            with res_lock:
+                missing = count - len(results)
+            if missing <= 0:
+                break
+            _emit(f"[RETRY {rnd}/3] Topping up {missing} missing account(s) ({len(results)}/{count} ready)...")
+            time.sleep(0.6 * rnd)
+            with ThreadPoolExecutor(max_workers=min(missing, 2)) as pool:
+                bf_futures = [pool.submit(_worker, count - missing + j + 1, j) for j in range(missing)]
+                for fut in as_completed(bf_futures):
+                    try:
+                        fut.result()
+                    except Exception:
+                        pass
 
         _emit(f"Generated {len(results)}/{count} JXE accounts successfully.")
         return results

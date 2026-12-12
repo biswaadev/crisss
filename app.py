@@ -4083,12 +4083,34 @@ def _compute_guild_join_warning(
     return None
 
 
+_clan_sync_inflight: set = set()
+
+
+async def _bg_sync_clan_once(cid: str, reg: str):
+    try:
+        await fetch_clan_info_live(cid, region=reg)
+    except Exception:
+        pass
+    finally:
+        _clan_sync_inflight.discard(cid)
+
+
+def _schedule_clan_sync_bg(clans) -> None:
+    for cid, reg in clans:
+        if not cid or cid in _clan_sync_inflight:
+            continue
+        _clan_sync_inflight.add(cid)
+        try:
+            asyncio.create_task(_bg_sync_clan_once(cid, reg))
+        except Exception:
+            _clan_sync_inflight.discard(cid)
+
+
 async def api_teams(request):
     teams = load_all_team_files()
     hist = _load_clan_history()
     now = time.time()
-    first_sync_clans = set()
-    stale_clans = set()
+    sync_clans = set()
     for t in teams:
         cid = str(t.get("clan_id") or "")
         reg = str(t.get("region") or "BD").upper()
@@ -4096,21 +4118,8 @@ async def api_teams(request):
             continue
         cached_c = _clan_info_cache.get(cid)
         ch_rec_pre = hist.get(cid, {})
-        if not cached_c or not ch_rec_pre.get("last_sync_ok"):
-            first_sync_clans.add((cid, reg))
-        elif (now - cached_c.get("ts", 0)) >= _CLAN_CACHE_TTL:
-            stale_clans.add((cid, reg))
-
-    if first_sync_clans:
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(*(fetch_clan_info_live(c, region=r) for c, r in first_sync_clans), return_exceptions=True),
-                timeout=5.0,
-            )
-            hist = _load_clan_history()
-            now = time.time()
-        except Exception:
-            pass
+        if not cached_c or not ch_rec_pre.get("last_sync_ok") or (now - cached_c.get("ts", 0)) >= _CLAN_CACHE_TTL:
+            sync_clans.add((cid, reg))
 
     teams_by_cid: Dict[str, list] = {}
     for t in teams:
@@ -4259,12 +4268,14 @@ async def api_teams(request):
         if isinstance(row.get("clan_info"), dict):
             row["clan_info"]["join_warning"] = guild_warn_map.get(rcid)
 
-    for cid, reg in stale_clans:
-        try:
-            asyncio.create_task(fetch_clan_info_live(cid, region=reg))
-        except Exception:
-            pass
-    return aiohttp.web.json_response({"ok": True, "teams": enriched, "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES})
+    _schedule_clan_sync_bg(sync_clans)
+    return aiohttp.web.json_response({
+        "ok": True,
+        "teams": enriched,
+        "creating": bot_state.creating,
+        "create_meta": bot_state.create_meta,
+        "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES,
+    })
 
 
 async def api_team_delete(request):
@@ -5353,13 +5364,6 @@ async def api_web_launch(request):
     )
     return aiohttp.web.json_response(response_data)
 
-
-async def api_v1_launch(request):
-    """External API launch endpoint — requires a valid API key and enforces per-key launch limit."""
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
 
 async def _consume_v1_api_key(request, body: Optional[dict] = None, count_launch: bool = True) -> Tuple[Optional[dict], Optional[aiohttp.web.Response]]:
     raw_key = _extract_raw_api_key(request, body if isinstance(body, dict) else None)
