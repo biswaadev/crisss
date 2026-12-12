@@ -351,6 +351,8 @@ class BotState:
         rec["updated_at"] = time.time()
         if ok:
             rec["ok"] = int(rec.get("ok", 0)) + 1
+            # Clear transient network/timeout errors once a request succeeds
+            rec["errors"] = [e for e in (rec.get("errors") or []) if br_engine._clan_is_permanent_err(e)]
         else:
             rec["fail"] = int(rec.get("fail", 0)) + 1
             err_clean = str(err or "").strip()
@@ -368,6 +370,10 @@ class BotState:
                 m = re.search(r"Guild\s+(\d+)\s+rejected join:\s*(.+)$", text)
                 if m:
                     self.record_join_feedback(m.group(1), False, m.group(2))
+            elif "Joined / requested Guild" in text:
+                m = re.search(r"Guild\s+(\d+)", text)
+                if m:
+                    self.record_join_feedback(m.group(1), True)
             lvl = (level or "info").lower()
             color = Colors.CYAN if lvl == "info" else (Colors.GREEN if lvl in ("success", "ok") else (Colors.RED if lvl == "error" else Colors.YELLOW))
             print_colored(f"[{t}] [CGU-{lvl.upper()}] {text}", color)
@@ -2094,6 +2100,21 @@ def _create_clan_payload(clan_id: str) -> Optional[bytes]:
         return None
 
 
+def _build_clan_headers(jwt_token: str, host: str, server_time: int = 0) -> Dict[str, str]:
+    return {
+        "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
+        "Accept": "*/*",
+        "Accept-Encoding": "deflate, gzip",
+        "Authorization": f"Bearer {jwt_token}",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-GA": "v1 1",
+        "X-GA-SV": str(int(server_time or time.time())),
+        "ReleaseVersion": "OB55",
+        "X-Unity-Version": "2018.4.12f1",
+        "Host": host,
+    }
+
+
 async def join_clan(jwt_token: str, clan_id: str, region: str = "BD", server_url: Optional[str] = None, server_time: int = 0) -> Tuple[bool, str]:
     try:
         reg = str(region or "BD").upper()
@@ -2113,32 +2134,57 @@ async def join_clan(jwt_token: str, clan_id: str, region: str = "BD", server_url
         for burl in urls:
             host = burl.replace("https://", "").replace("http://", "").split("/")[0]
             url = f"{burl.rstrip('/')}/RequestJoinClan"
-            hdrs = {
-                "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
-                "Accept": "*/*",
-                "Accept-Encoding": "deflate, gzip",
-                "Authorization": f"Bearer {jwt_token}",
-                "Content-Type": "application/x-www-form-urlencoded",
-                "X-GA": "v1 1",
-                "X-GA-SV": str(int(server_time or time.time())),
-                "ReleaseVersion": "OB55",
-                "X-Unity-Version": "2018.4.12f1",
-                "Host": host,
-            }
-            try:
-                resp = await hc.post(url, headers=hdrs, content=payload)
-                body_err = br_engine._decode_clan_error_text(resp.content)
-                if resp.status_code == 200 and not any(k in body_err.upper() for k in ("BR_CLAN_", "NF_CLAN_", "ERR_")):
-                    bot_state.log(f"[CLAN] Join Request Sent for Guild {clan_id} ({reg})", "success")
+            hdrs = _build_clan_headers(jwt_token, host, server_time)
+            for _att in range(2):
+                try:
+                    resp = await hc.post(url, headers=hdrs, content=payload, timeout=15.0)
+                    body_err = br_engine._decode_clan_error_text(resp.content)
+                    if resp.status_code == 200 and not any(k in body_err.upper() for k in ("BR_CLAN_", "NF_CLAN_", "ERR_")):
+                        bot_state.log(f"[CLAN] Join Request Sent for Guild {clan_id} ({reg})", "success")
+                        return True, ""
+                    err_msg = body_err or f"HTTP {resp.status_code}"
+                    last_err = err_msg
+                    if "ALREADY_IN" in err_msg.upper():
+                        return True, err_msg
+                    if resp.status_code == 400 and br_engine._clan_is_permanent_err(err_msg):
+                        return False, err_msg
+                    if resp.status_code < 500:
+                        break
+                except Exception as exc:
+                    exc_cls = type(exc).__name__
+                    exc_txt = str(exc).strip()
+                    last_err = f"{exc_cls}: {exc_txt}" if exc_txt else exc_cls
+                if _att == 0:
+                    await asyncio.sleep(0.5)
+
+        # Fallback through configured proxies if direct egress hit network/5xx failure
+        try:
+            import requests as _req
+            from guest_generator import load_guest_gen_proxies, _parse_proxy_dict
+            for p_spec in load_guest_gen_proxies()[:2]:
+                p_dict = _parse_proxy_dict(p_spec)
+                if not p_dict:
+                    continue
+                burl = urls[0]
+                host = burl.replace("https://", "").replace("http://", "").split("/")[0]
+                url = f"{burl.rstrip('/')}/RequestJoinClan"
+                hdrs = _build_clan_headers(jwt_token, host, server_time)
+                def _post_proxy():
+                    return _req.post(url, headers=hdrs, data=payload, proxies=p_dict, timeout=12, verify=False)
+                pr = await asyncio.to_thread(_post_proxy)
+                p_err = br_engine._decode_clan_error_text(pr.content)
+                if pr.status_code == 200 and not any(k in p_err.upper() for k in ("BR_CLAN_", "NF_CLAN_", "ERR_")):
+                    bot_state.log(f"[CLAN] Join Request Sent via proxy for Guild {clan_id} ({reg})", "success")
                     return True, ""
-                last_err = body_err or f"HTTP {resp.status_code}"
-                if "ALREADY_IN" in last_err.upper():
-                    return True, last_err
-                if resp.status_code == 400 and br_engine._clan_is_permanent_err(last_err):
-                    return False, last_err
-            except Exception as exc:
-                last_err = str(exc)
-        return False, last_err or "join failed"
+                p_msg = p_err or f"HTTP {pr.status_code}"
+                last_err = p_msg
+                if "ALREADY_IN" in p_msg.upper():
+                    return True, p_msg
+                if pr.status_code == 400 and br_engine._clan_is_permanent_err(p_msg):
+                    return False, p_msg
+        except Exception:
+            pass
+        return False, last_err or "RequestJoinClan unreachable"
     except Exception as e:
         return False, str(e)
 
@@ -3264,6 +3310,15 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                     server_url=acc.get("server_url"),
                     server_time=int(acc.get("server_time") or time.time()),
                 )
+                if not ok_j and not br_engine._clan_is_permanent_err(err_j):
+                    await asyncio.sleep(1.2)
+                    ok_j, err_j = await join_clan(
+                        tok_val,
+                        cid_str,
+                        region=region,
+                        server_url=acc.get("server_url"),
+                        server_time=int(acc.get("server_time") or time.time()),
+                    )
                 if ok_j:
                     bot_state.record_join_feedback(cid_str, True)
                     br_engine._clan_state_add(f"{uid_s}:{cid_str}")
@@ -4060,7 +4115,8 @@ def _compute_guild_join_warning(
             "detail": f"Guild is at max capacity ({mem}/{cap} members) — free {total_bots - matched_cnt} slot(s) for bots.",
         }
 
-    if raw_errs and (matched_cnt == 0 or uptime_seconds >= 10):
+    has_ok = int(fb.get("ok") or 0) > 0
+    if raw_errs and (not has_ok) and (matched_cnt == 0 or uptime_seconds >= 10):
         return {
             "severity": "error",
             "code": "JOIN_FAILED",

@@ -2967,29 +2967,37 @@ async def join_clan(jwt_token, clan_id, region_hint=None, server_url=None, serve
                 "X-Unity-Version": "2018.4.12f1",
                 "Host": host,
             }
-            try:
-                r = await client.post(burl.rstrip("/") + "/RequestJoinClan", headers=hdrs, content=payload, timeout=15.0)
-                body_err = _decode_clan_error_text(r.content)
-                if r.status_code == 200 and not any(k in body_err.upper() for k in ("BR_CLAN_", "NF_CLAN_", "ERR_")):
-                    print_success(f'[CLAN] Join request sent for clan {clan_id} ({region} @ {host})')
-                    try:
-                        bot_state.log(f'[CLAN] Joined / requested Guild {clan_id} ({region})', 'success')
-                    except Exception:
-                        pass
-                    return (True, '')
-                last_err = body_err or f"HTTP {r.status_code}"
-                print_warning(f'[CLAN] Join {clan_id} failed ({r.status_code}) @ {host}: {last_err}')
-                if "ALREADY_IN" in last_err.upper():
-                    return (True, last_err)
-                if r.status_code == 400 and _clan_is_permanent_err(last_err):
-                    try:
-                        bot_state.log(f'[CLAN] Guild {clan_id} rejected join: {last_err}', 'warning')
-                    except Exception:
-                        pass
-                    return (False, last_err)
-            except Exception as e:
-                last_err = str(e)
-        return (False, last_err or "join failed")
+            for _att in range(2):
+                try:
+                    r = await client.post(burl.rstrip("/") + "/RequestJoinClan", headers=hdrs, content=payload, timeout=15.0)
+                    body_err = _decode_clan_error_text(r.content)
+                    if r.status_code == 200 and not any(k in body_err.upper() for k in ("BR_CLAN_", "NF_CLAN_", "ERR_")):
+                        print_success(f'[CLAN] Join request sent for clan {clan_id} ({region} @ {host})')
+                        try:
+                            bot_state.log(f'[CLAN] Joined / requested Guild {clan_id} ({region})', 'success')
+                        except Exception:
+                            pass
+                        return (True, '')
+                    err_msg = body_err or f"HTTP {r.status_code}"
+                    last_err = err_msg
+                    print_warning(f'[CLAN] Join {clan_id} failed ({r.status_code}) @ {host}: {err_msg}')
+                    if "ALREADY_IN" in err_msg.upper():
+                        return (True, err_msg)
+                    if r.status_code == 400 and _clan_is_permanent_err(err_msg):
+                        try:
+                            bot_state.log(f'[CLAN] Guild {clan_id} rejected join: {err_msg}', 'warning')
+                        except Exception:
+                            pass
+                        return (False, err_msg)
+                    if r.status_code < 500:
+                        break
+                except Exception as e:
+                    err_cls = type(e).__name__
+                    err_txt = str(e).strip()
+                    last_err = f"{err_cls}: {err_txt}" if err_txt else err_cls
+                if _att == 0:
+                    await asyncio.sleep(0.6)
+        return (False, last_err or "RequestJoinClan unreachable")
     except Exception as e:
         print_error(f'[CLAN] Join error: {e}')
         return (False, str(e))
@@ -4457,8 +4465,8 @@ async def run_account_worker(ad, label, group_id=None, clan_id=None):
                 print_info(f'[CLAN] {_auid} already joined clan {_target_clan} - skip')
             else:
                 _okj = False
-                _delays = [random.uniform(0.35, 1.75), 4.0, 10.0, 20.0]
-                for _w_delay in _delays:
+                _perm_rejected = False
+                for _w_delay in (random.uniform(0.35, 1.4), 2.5):
                     try:
                         await asyncio.sleep(_w_delay)
                         _okj, _errj = await join_clan(
@@ -4476,11 +4484,32 @@ async def run_account_worker(ad, label, group_id=None, clan_id=None):
                             break
                         if _clan_is_permanent_err(_errj):
                             print_warning(f'[CLAN] {_auid} permanent join rejection for {_target_clan}: {_errj}')
+                            _perm_rejected = True
                             break
                     except Exception as _ce:
                         print_warning(f'[CLAN] {_ce}')
                 if _okj:
                     _clan_state_add(_state_key)
+                elif not _perm_rejected:
+                    async def _bg_retry_join():
+                        for _d in (8.0, 18.0):
+                            await asyncio.sleep(_d)
+                            try:
+                                _ok2, _err2 = await join_clan(
+                                    ad['token'],
+                                    _target_clan,
+                                    region_hint=reg,
+                                    server_url=ad.get('server_url'),
+                                    server_time=ad.get('server_time') or 0,
+                                )
+                                if _ok2 or "ALREADY_IN" in str(_err2).upper():
+                                    _clan_state_add(_state_key)
+                                    return
+                                if _clan_is_permanent_err(_err2):
+                                    return
+                            except Exception:
+                                pass
+                    asyncio.create_task(_bg_retry_join())
         if USER_GAME_UID:
 
             async def _cap_friend_loop():
