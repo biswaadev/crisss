@@ -75,6 +75,110 @@ def _derive_running_from_teams(teams: list, timers: Optional[dict] = None) -> Tu
     return len(running_cids), running_cids
 
 
+def _is_remote_team_running(t: dict, acc_by_uid: Dict[str, dict], run_set: set) -> bool:
+    cid = str(t.get("clan_id") or t.get("guild_id") or "")
+    if cid and cid in run_set:
+        return True
+    if int(t.get("active_matches") or 0) > 0:
+        return True
+    bots = t.get("bots_live")
+    if isinstance(bots, list) and bots:
+        for b in bots:
+            st = str(b.get("status") or "").upper()
+            if not b.get("is_paused") and any(k in st for k in ("ONLINE", "IN_MATCH", "SEARCHING", "IN_TEAM", "JOINING", "CONNECTING")):
+                return True
+        return False
+    for a in (t.get("accounts") or []):
+        auid = str(a.get("uid") or "")
+        gid = str(a.get("account_id") or auid)
+        live = acc_by_uid.get(auid) or acc_by_uid.get(gid) or {}
+        st = str(live.get("status") or "").upper()
+        if st and not live.get("is_paused") and any(k in st for k in ("ONLINE", "IN_MATCH", "SEARCHING", "IN_TEAM", "JOINING", "CONNECTING")):
+            return True
+    return False
+
+
+def _extract_remote_teams(node_id: str, node_name: str, base_url: str, data: dict, run_ids: List[str]) -> List[dict]:
+    stats = data.get("stats") or {}
+    clans_map = stats.get("clans") or {}
+    acc_by_uid: Dict[str, dict] = {}
+    for a in (stats.get("accounts") or []):
+        for k in (a.get("uid"), a.get("auth_uid"), a.get("account_id")):
+            if k:
+                acc_by_uid[str(k)] = a
+    run_set = {str(x) for x in (run_ids or []) if x}
+    out: List[dict] = []
+    for t in (data.get("teams") or []):
+        if not isinstance(t, dict):
+            continue
+        cid = str(t.get("clan_id") or t.get("guild_id") or "")
+        if not cid or not _is_remote_team_running(t, acc_by_uid, run_set):
+            continue
+        reg = str(t.get("region") or "BD").upper()
+        cinfo = dict(t.get("clan_info") or clans_map.get(cid) or {})
+        cinfo.setdefault("clan_id", cid)
+        cinfo.setdefault("clan_name", str(t.get("clan_name") or f"Guild {cid}"))
+        cinfo.setdefault("region", reg)
+
+        bots_live = t.get("bots_live")
+        if not isinstance(bots_live, list) or not bots_live:
+            bots_live = []
+            active_list, played_list = [], []
+            alive = 0
+            for a in (t.get("accounts") or []):
+                auid = str(a.get("uid") or "")
+                gid = str(a.get("account_id") or auid)
+                live = acc_by_uid.get(auid) or acc_by_uid.get(gid) or {}
+                st = str(live.get("status") or "ONLINE").upper()
+                paused = bool(live.get("is_paused") or st == "PAUSED")
+                am = int(live.get("active_matches") or 0)
+                mp = int(live.get("matches_played") or live.get("matches") or 0)
+                if not paused and any(k in st for k in ("ONLINE", "IN_MATCH", "SEARCHING", "IN_TEAM", "JOINING", "CONNECTING")):
+                    alive += 1
+                active_list.append(am)
+                played_list.append(mp)
+                bots_live.append({
+                    "uid": str(live.get("uid") or gid),
+                    "auth_uid": auid,
+                    "nickname": live.get("nickname") or a.get("nickname") or f"SG_{auid[-4:]}",
+                    "status": st,
+                    "is_paused": paused,
+                    "active_matches": am,
+                    "matches_played": mp,
+                    "level": int(live.get("level") or 2),
+                    "clan_glory": int(live.get("clan_glory") or 0),
+                    "in_guild": bool(live.get("clan_glory", 0) > 0),
+                })
+            act_m = max(active_list) if active_list else 0
+            done_m = max(played_list) if played_list else 0
+        else:
+            alive = int(t.get("alive_bots") or sum(1 for b in bots_live if not b.get("is_paused")))
+            act_m = int(t.get("active_matches") or 0)
+            done_m = int(t.get("matches_played") or 0)
+
+        out.append({
+            "group_id": str(t.get("group_id") or cid),
+            "clan_id": cid,
+            "clan_name": str(cinfo.get("clan_name") or t.get("clan_name") or f"Guild {cid}"),
+            "region": reg,
+            "count": int(t.get("count") or len(bots_live) or 4),
+            "alive_bots": alive,
+            "active_matches": act_m,
+            "matches_played": done_m,
+            "group_glory": int(t.get("group_glory") or 0),
+            "group_glory_gained": int(t.get("group_glory_gained") or 0),
+            "uptime_seconds": int(t.get("uptime_seconds") or 1),
+            "join_warning": t.get("join_warning") or cinfo.get("join_warning"),
+            "clan_info": cinfo,
+            "bots_live": bots_live,
+            "_is_remote": True,
+            "node_id": node_id,
+            "node_name": node_name,
+            "node_url": base_url,
+        })
+    return out
+
+
 class ClusterRouter:
     """Manages unlimited worker panel nodes and distributes guild launches by free slot capacity."""
 
@@ -255,6 +359,10 @@ class ClusterRouter:
             "total_active_matches": 0,
             "api_key_remaining": None,
             "latency_ms": 0,
+            "instance_id": "",
+            "creating": False,
+            "create_meta": None,
+            "remote_teams": [],
         }
         if not snap["enabled"]:
             snap["error"] = "Disabled"
@@ -316,6 +424,10 @@ class ClusterRouter:
             snap["total_accounts"] = int(stats.get("total_accounts") or 0)
             snap["total_active_matches"] = int(stats.get("total_active_matches") or 0)
             snap["api_key_remaining"] = key_info.get("launches_remaining")
+            snap["instance_id"] = str(data.get("instance_id") or stats.get("instance_id") or "")
+            snap["creating"] = bool(stats.get("creating"))
+            snap["create_meta"] = stats.get("create_meta") if snap["creating"] else None
+            snap["remote_teams"] = _extract_remote_teams(nid, snap["name"], base_url, data, run_ids)
         except Exception as e:
             snap["latency_ms"] = int((time.time() - t0) * 1000)
             snap["error"] = str(e)[:120]
@@ -323,7 +435,12 @@ class ClusterRouter:
         self._status_cache[nid] = (now, dict(snap))
         return snap
 
-    async def get_cluster_status(self, force: bool = False, include_secret_keys: bool = False) -> dict:
+    async def get_cluster_status(
+        self,
+        force: bool = False,
+        include_secret_keys: bool = False,
+        local_instance_id: str = "",
+    ) -> dict:
         nodes = self.load_nodes()
         snaps = []
         if nodes:
@@ -338,6 +455,23 @@ class ClusterRouter:
         total_max = sum(int(s.get("max_guilds") or 0) for s in online_snaps)
         total_running = sum(int(s.get("running_guilds") or 0) for s in online_snaps)
         total_free = sum(int(s.get("free_slots") or 0) for s in online_snaps)
+
+        remote_teams: List[dict] = []
+        remote_creating: List[dict] = []
+        for s in online_snaps:
+            if local_instance_id and s.get("instance_id") and s.get("instance_id") == local_instance_id:
+                continue
+            remote_teams.extend(s.get("remote_teams") or [])
+            if s.get("creating") and isinstance(s.get("create_meta"), dict):
+                cm = dict(s["create_meta"])
+                if cm.get("clan_id"):
+                    remote_creating.append({
+                        "node_id": s["id"],
+                        "node_name": s["name"],
+                        "node_url": s["base_url"],
+                        **cm,
+                    })
+
         return {
             "ok": True,
             "nodes": snaps,
@@ -348,6 +482,8 @@ class ClusterRouter:
             "total_free_slots": total_free,
             "cluster_queue": queue,
             "cluster_queue_length": len(queue),
+            "remote_teams": remote_teams,
+            "remote_creating": remote_creating,
         }
 
     # -------------------- Routing & Dispatch --------------------
@@ -565,19 +701,21 @@ class ClusterRouter:
             pass
 
     # -------------------- Cluster Stop --------------------
-    async def cluster_stop(self, guild_id: str) -> dict:
+    async def cluster_stop(self, guild_id: str, target_node_id: Optional[str] = None) -> dict:
         cid = str(guild_id or "").strip()
+        tnid = str(target_node_id or "").strip() or None
         if not cid:
             return {"ok": False, "error": "guild_id is required"}
 
-        # Remove from global cluster queue if waiting there
+        # Remove from global cluster queue if waiting there (when stopping globally or matching target node)
         removed_from_queue = 0
-        async with self._queue_lock:
-            q = self.load_queue()
-            new_q = [x for x in q if str(x.get("guild_id") or "") != cid]
-            removed_from_queue = len(q) - len(new_q)
-            if removed_from_queue:
-                self.save_queue(new_q)
+        if not tnid:
+            async with self._queue_lock:
+                q = self.load_queue()
+                new_q = [x for x in q if str(x.get("guild_id") or "") != cid]
+                removed_from_queue = len(q) - len(new_q)
+                if removed_from_queue:
+                    self.save_queue(new_q)
 
         nodes = self.load_nodes()
         snaps = list(await asyncio.gather(*(self.fetch_node_status(n, force=True) for n in nodes))) if nodes else []
@@ -588,8 +726,10 @@ class ClusterRouter:
             if not s.get("online"):
                 continue
             nid = s["id"]
+            if tnid and nid != tnid:
+                continue
             run_ids = s.get("running_guild_ids") or []
-            if run_ids and cid not in run_ids:
+            if not tnid and run_ids and cid not in run_ids:
                 continue
             cfg = cfg_by_id[nid]
             base_url = _normalize_base_url(cfg["base_url"])

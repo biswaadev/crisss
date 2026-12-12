@@ -280,6 +280,8 @@ code,pre,.mono{font-family:var(--font-family-code)}
 .guild-status.done{color:var(--color-text-secondary);background:var(--color-neutral);border-color:var(--color-border)}
 .guild-status.waiting{color:var(--color-text-warning);background:color-mix(in srgb,var(--color-background-yellow) 28%,transparent);border-color:color-mix(in srgb,var(--color-border-yellow) 50%,transparent)}
 .guild-status.launching{color:var(--color-text-info);background:color-mix(in srgb,var(--color-background-blue) 28%,transparent);border-color:var(--color-border-emphasized)}
+.node-tag{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:var(--radius-full);font-size:10.5px;font-weight:600;color:var(--color-text-info);background:color-mix(in srgb,var(--color-background-blue) 22%,transparent);border:1px solid color-mix(in srgb,var(--color-border-emphasized) 65%,transparent);margin-left:6px;vertical-align:middle}
+.node-tag i{font-size:9.5px}
 @keyframes axSkel{0%,100%{opacity:.45}50%{opacity:.85}}
 .ax-skel-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-radius:var(--radius-element);background:var(--color-syntax-background);border:1px solid var(--color-border);animation:axSkel 1.2s ease-in-out infinite}
 .ax-skel-line{height:11px;border-radius:6px;background:var(--color-neutral)}
@@ -1107,6 +1109,8 @@ let _selectedGuildId = "";
 let _guildSnapshot = {teams:[], accs:[], logs:[], stats:{}, timers:{}, queue:[]};
 let _loadingBots = false;
 let _hasLoadedBots = false;
+let _remoteTeams = [];
+let _remoteCreating = [];
 let _lastStatsData = null;
 let _lastLogs = [];
 let _mountainView = "launches";
@@ -1385,6 +1389,16 @@ function renderOverview(stats, teams, queue){
 
   const lb = _computeLaunchBreakdown(d);
   const runCount = runningIds.size;
+  const remGrouped = new Map();
+  (_remoteTeams || []).forEach(t => {
+    const cid = String(t.clan_id || t.guild_id || "");
+    const nid = String(t.node_id || "");
+    if(!cid || !nid) return;
+    const key = `remote:${nid}:${cid}`;
+    if(!remGrouped.has(key)) remGrouped.set(key, []);
+    remGrouped.get(key).push(t);
+  });
+  const remCount = remGrouped.size;
   const diff = lb.todayTotal - lb.yestTotal;
   const diffTxt = diff > 0 ? `Today +${diff} more` : (diff < 0 ? `Today ${diff} vs yest` : "Same as today");
 
@@ -1398,8 +1412,8 @@ function renderOverview(stats, teams, queue){
   document.getElementById("ov-total-success-sub").textContent = `Total ${lb.allTotal} · ${lb.successRate}% success · ${lb.uniqueGuilds} guilds`;
 
   document.getElementById("ov-running").textContent = `${runCount} / ${maxConc}`;
-  document.getElementById("ov-running-sub").textContent = `${qList.length} queued · ${grouped.size} active guilds`;
-  document.getElementById("ov-slot-pill").textContent = `Slots: ${runCount} / ${maxConc} · Queue: ${qList.length}`;
+  document.getElementById("ov-running-sub").textContent = `${qList.length} queued · ${grouped.size} local${remCount?` · +${remCount} on other nodes`:""}`;
+  document.getElementById("ov-slot-pill").textContent = `Slots: ${runCount} / ${maxConc}${remCount?` (+${remCount} nodes)`:""} · Queue: ${qList.length}`;
 
   document.getElementById("today-completed").textContent = Number(today.completed || 0).toLocaleString();
   document.getElementById("ov-total-matches-sub").textContent = `${Number(d.total_active_matches || 0)} live · ${Number(d.total_matches_started || 0)} started · Total ${Number(d.total_matches || 0)}`;
@@ -1427,43 +1441,59 @@ function renderOverview(stats, teams, queue){
 
   renderMountainChart(d, teams, lb);
 
-  // Overview Guilds List (No glory metrics)
+  // Overview Guilds List (Local + Connected Cluster Nodes)
   const gBox = document.getElementById("ov-guilds-list");
   if(gBox){
     const cm = (d && d.creating && d.create_meta && d.create_meta.clan_id) ? d.create_meta : null;
     const cmCid = cm ? String(cm.clan_id) : "";
-    const creatingHtml = (cm && cmCid && !grouped.has(cmCid)) ? `<div class="ov-guild-row">
+    let creatingHtml = (cm && cmCid && !grouped.has(cmCid)) ? `<div class="ov-guild-row">
       <div>
         <div class="ov-g-title">Guild ${esc(cmCid)} <span class="mono" style="font-size:11px;color:var(--color-text-secondary)">#${esc(cmCid)}</span></div>
         <div class="ov-g-sub">${esc(String(cm.region||"IND").toUpperCase())} · Bots ${Number(cm.done||0)}/${Number(cm.total||4)} · ${esc(cm.stage_text||"Generating accounts…")}</div>
       </div>
       <div class="ov-g-right"><span class="guild-status launching"><i class="fa-solid fa-spinner fa-spin" style="width:auto;height:auto;background:none"></i>Generating</span></div>
     </div>` : "";
-    if(!_hasLoadedBots && grouped.size === 0 && qList.length === 0 && !creatingHtml){
+    (_remoteCreating || []).forEach(rc => {
+      const rCid = String(rc.clan_id || "");
+      const rKey = `remote:${rc.node_id}:${rCid}`;
+      if(rCid && !remGrouped.has(rKey)){
+        creatingHtml += `<div class="ov-guild-row">
+          <div>
+            <div class="ov-g-title">Guild ${esc(rCid)}<span class="node-tag"><i class="fa-solid fa-server"></i>${esc(rc.node_name||"Node")}</span></div>
+            <div class="ov-g-sub">${esc(String(rc.region||"IND").toUpperCase())} · Bots ${Number(rc.done||0)}/${Number(rc.total||4)} · ${esc(rc.stage_text||"Generating…")}</div>
+          </div>
+          <div class="ov-g-right"><span class="guild-status launching"><i class="fa-solid fa-spinner fa-spin" style="width:auto;height:auto;background:none"></i>Generating</span></div>
+        </div>`;
+      }
+    });
+    if(!_hasLoadedBots && grouped.size === 0 && remGrouped.size === 0 && qList.length === 0 && !creatingHtml){
       gBox.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-spinner fa-spin"></i></div><div class="t1">Loading guilds…</div><div class="t2">Fetching live squad &amp; queue state</div></div>`;
-    } else if(grouped.size === 0 && qList.length === 0 && !creatingHtml){
+    } else if(grouped.size === 0 && remGrouped.size === 0 && qList.length === 0 && !creatingHtml){
       gBox.innerHTML = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-inbox"></i></div><div class="t1">No guilds running yet</div><div class="t2">Launch a guild using the panel on the right</div></div>`;
     } else {
-      const rowsHtml = [...grouped.entries()].slice(0, 6).map(([cid, rows]) => {
-        const first = rows[0] || {};
-        const info = first.clan_info || {};
-        const name = info.clan_name || first.clan_name || ("Guild " + cid);
+      const combinedEntries = [
+        ...[...grouped.entries()].map(([cid, rows]) => ({key:cid, cid, rows, isRemote:false, nodeId:"", nodeName:""})),
+        ...[...remGrouped.entries()].map(([key, rows]) => ({key, cid:String(rows[0].clan_id||""), rows, isRemote:true, nodeId:String(rows[0].node_id||""), nodeName:String(rows[0].node_name||"Node")}))
+      ];
+      const rowsHtml = combinedEntries.slice(0, 10).map(item => {
+        const rows = item.rows, first = rows[0] || {}, info = first.clan_info || {};
+        const name = info.clan_name || first.clan_name || ("Guild " + item.cid);
         const reg = String(info.region || first.region || "BD").toUpperCase();
-        const isRun = rows.some(_guildIsRunning);
+        const isRun = item.isRemote ? true : rows.some(_guildIsRunning);
         const actM = rows.reduce((s, t) => s + Number(t.active_matches || 0), 0);
         const doneM = rows.reduce((s, t) => s + Number(t.matches_played || 0), 0);
-        const botCnt = rows.reduce((s, t) => s + (Array.isArray(t.accounts) ? t.accounts.length : 0), 0);
+        const botCnt = rows.reduce((s, t) => s + Number(t.count || (t.bots_live || []).length || (Array.isArray(t.accounts) ? t.accounts.length : 0)), 0);
         const jWarn = info.join_warning || rows.map(r => r.join_warning).find(Boolean) || null;
         const jWarnCls = jWarn ? (" has-join-warn" + (jWarn.severity === "warn" ? " warn" : "")) : "";
         return `<div class="ov-guild-row${jWarnCls}">
           <div>
-            <div class="ov-g-title">${esc(name)} <span class="mono" style="font-size:11px;color:var(--color-text-secondary)">#${esc(cid)}</span></div>
+            <div class="ov-g-title">${esc(name)} <span class="mono" style="font-size:11px;color:var(--color-text-secondary)">#${esc(item.cid)}</span>${item.isRemote?`<span class="node-tag"><i class="fa-solid fa-server"></i>${esc(item.nodeName)}</span>`:""}</div>
             <div class="ov-g-sub">${esc(reg)} · ${rows.length} squad${rows.length===1?"":"s"} · ${botCnt} bots · ${actM} live / ${doneM} done</div>
           </div>
           <div class="ov-g-right">
             ${jWarn?`<span class="guild-status ${jWarn.severity==="warn"?"waiting":"error"}"><i></i>${esc(jWarn.title)}</span>`:""}
-            <span class="guild-status ${isRun?"":"done"}"><i></i>${isRun?"Running":"Completed"}</span>
-            <button type="button" class="ax-icon-btn" onclick="switchTab('guilds',document.querySelector('.nav-btn[data-tab=guilds]'));selectGuild('${escAttr(cid)}')">Inspect</button>
+            <span class="guild-status ${isRun?"":"done"}"><i></i>${isRun?(actM?actM+" live":"Running"):"Completed"}</span>
+            <button type="button" class="ax-icon-btn" onclick="switchTab('guilds',document.querySelector('.nav-btn[data-tab=guilds]'));selectGuild('${escAttr(item.key)}')">Inspect</button>
           </div>
           ${renderJoinWarningBanner(jWarn, "margin-top:4px")}
         </div>`;
@@ -1704,12 +1734,15 @@ async function loadClusterTab(force){
       list.innerHTML = nodes.map(n => {
         const stCls = !n.enabled ? "done" : (n.online ? "" : "waiting");
         const stTxt = !n.enabled ? "Disabled" : (n.online ? `Online · ${n.latency_ms}ms` : (n.error || "Offline"));
-        const runIds = Array.isArray(n.running_guild_ids) && n.running_guild_ids.length ? n.running_guild_ids.join(", ") : "Idle";
+        const rTeams = Array.isArray(n.remote_teams) ? n.remote_teams : [];
+        const remGMap = new Map();
+        rTeams.forEach(t => { const c = String(t.clan_id||""); if(c && !remGMap.has(c)) remGMap.set(c, String(t.clan_name||("Guild "+c))); });
+        const runHtml = remGMap.size ? [...remGMap.entries()].map(([cid, nm]) => `<span class="node-tag" style="margin-left:0;margin-right:6px;margin-top:4px">${esc(nm)} #${esc(cid)}</span>`).join("") : `<span class="mono">${esc(Array.isArray(n.running_guild_ids)&&n.running_guild_ids.length?n.running_guild_ids.join(", "):"Idle")}</span>`;
         return `<div class="ov-guild-row">
           <div>
             <div class="ov-g-title">${esc(n.name)} <span class="mono" style="font-size:11px;color:var(--color-text-secondary)">${esc(n.base_url)}</span></div>
             <div class="ov-g-sub">Slots: <b>${n.running_guilds} / ${n.max_guilds}</b> (${n.free_slots} free) · Queued: ${n.queued} · Bots: ${n.total_online}/${n.total_accounts} · Key: <span class="mono">${esc(n.api_key_masked||"****")}</span></div>
-            <div class="ov-g-sub">Guilds: <span class="mono">${esc(runIds)}</span></div>
+            <div class="ov-g-sub" style="margin-top:4px">Running: ${runHtml}</div>
           </div>
           <div class="ov-g-right">
             <span class="guild-status ${stCls}"><i></i>${esc(stTxt)}</span>
@@ -2085,13 +2118,19 @@ function setGuildMode(mode, btn){
   if(list){ list.hidden = false; list.style.display = ""; }
   renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats, _guildSnapshot.timers, _guildSnapshot.queue);
 }
-async function stopGuild(clanId, ev){
+async function stopGuild(clanId, ev, nodeId){
   if(ev){ ev.stopPropagation(); ev.preventDefault(); }
   try{
-    const r = await fetch("/api/guild/stop", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({clan_id:String(clanId)})});
+    const url = nodeId ? "/api/cluster/stop" : "/api/guild/stop";
+    const body = nodeId ? {guild_id:String(clanId), node_id:String(nodeId)} : {clan_id:String(clanId)};
+    const r = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
     const d = await r.json();
-    if(d.ok){ toast(`Guild ${clanId} stopped`, "success"); if(_selectedGuildId === String(clanId)) closeGuildDetail(); await loadBots(); }
-    else toast(d.error || "Stop failed", "error");
+    if(d.ok){
+      toast(`Guild ${clanId} stopped${nodeId?" on remote node":""}`, "success");
+      const selKey = nodeId ? `remote:${nodeId}:${clanId}` : String(clanId);
+      if(_selectedGuildId === selKey || _selectedGuildId === String(clanId)) closeGuildDetail();
+      await loadBots();
+    } else toast(d.error || "Stop failed", "error");
   }catch(_){ toast("Network error", "error"); }
 }
 
@@ -2128,18 +2167,40 @@ function renderGuildDirectory(teams, accs, logs, statsData, timers, queue){
   }
   const all = [...grouped.entries()].map(([cid, rows]) => {
     const allTimersCompleted = rows.length > 0 && rows.every(t => { const gid = String(t.group_id || t.clan_id || ""); return timers[gid] && timers[gid].status === "completed"; });
-    return {cid, rows, running: (!allTimersCompleted && rows.some(_guildIsRunning)) || hasActiveTimer(rows)};
+    return {key:cid, cid, rows, isRemote:false, nodeId:"", nodeName:"", running: (!allTimersCompleted && rows.some(_guildIsRunning)) || hasActiveTimer(rows)};
   });
-  const running = all.filter(g => g.running), completed = all.filter(g => !g.running);
+  const remGrouped = new Map();
+  (_remoteTeams || []).forEach(t => {
+    const cid = String(t.clan_id || t.guild_id || "");
+    const nid = String(t.node_id || "");
+    if(!cid || !nid) return;
+    const key = `remote:${nid}:${cid}`;
+    if(!remGrouped.has(key)) remGrouped.set(key, []);
+    remGrouped.get(key).push(t);
+  });
+  const remoteRunning = [...remGrouped.entries()].map(([key, rows]) => ({
+    key,
+    cid: String(rows[0].clan_id || ""),
+    rows,
+    isRemote: true,
+    nodeId: String(rows[0].node_id || ""),
+    nodeName: String(rows[0].node_name || "Node"),
+    running: true
+  }));
+  const running = all.filter(g => g.running).concat(remoteRunning), completed = all.filter(g => !g.running);
   const cm = (statsData && statsData.creating && statsData.create_meta && statsData.create_meta.clan_id) ? statsData.create_meta : null;
   const cmCid = cm ? String(cm.clan_id) : "";
   const creatingMissing = Boolean(cm && cmCid && !grouped.has(cmCid));
-  document.getElementById("running-count").innerText = running.length + (creatingMissing ? 1 : 0);
+  const remCreatingList = (_remoteCreating || []).filter(rc => {
+    const rCid = String(rc.clan_id || "");
+    return rCid && !remGrouped.has(`remote:${rc.node_id}:${rCid}`);
+  });
+  document.getElementById("running-count").innerText = running.length + (creatingMissing ? 1 : 0) + remCreatingList.length;
   document.getElementById("queue-count").innerText = qList.length;
   document.getElementById("completed-count").innerText = completed.length;
 
   let newHtml;
-  if(!_hasLoadedBots && all.length === 0 && !creatingMissing){
+  if(!_hasLoadedBots && all.length === 0 && remGrouped.size === 0 && !creatingMissing && !remCreatingList.length){
     newHtml = `<div class="empty-groups"><div class="box"><i class="fa-solid fa-spinner fa-spin"></i></div><div class="t1">Loading ${_guildMode} guilds…</div><div class="t2">Syncing squads from worker pool</div></div>`;
   } else if(_guildMode === "queue"){
     newHtml = qList.length ? qList.map((q, idx) => `<div class="guild-directory-card" style="cursor:default">
@@ -2148,10 +2209,19 @@ function renderGuildDirectory(teams, accs, logs, statsData, timers, queue){
     </div>`).join("") : `<div class="empty-groups"><div class="box"><i class="fa-solid fa-hourglass-half"></i></div><div class="t1">No guilds in queue</div><div class="t2">Overflow launches wait here until a running slot opens</div></div>`;
   } else {
     const selected = _guildMode === "completed" ? completed : running;
-    const creatingCard = (_guildMode === "running" && creatingMissing) ? `<div class="guild-directory-card" style="cursor:default">
+    let creatingCard = (_guildMode === "running" && creatingMissing) ? `<div class="guild-directory-card" style="cursor:default">
       <div><div class="g-name">Guild ${esc(cmCid)} · Starting Squad</div><div class="g-meta">ID ${esc(cmCid)} · ${esc(String(cm.region||"IND").toUpperCase())} · ${Number(cm.done||0)}/${Number(cm.total||4)} bots · ${esc(cm.stage_text||"Generating guest accounts…")}</div></div>
       <div class="g-right"><span class="guild-status launching"><i class="fa-solid fa-spinner fa-spin" style="width:auto;height:auto;background:none"></i>Generating</span></div>
     </div>` : "";
+    if(_guildMode === "running"){
+      remCreatingList.forEach(rc => {
+        const rCid = String(rc.clan_id || "");
+        creatingCard += `<div class="guild-directory-card" style="cursor:default">
+          <div><div class="g-name">Guild ${esc(rCid)} · Starting Squad<span class="node-tag"><i class="fa-solid fa-server"></i>${esc(rc.node_name||"Node")}</span></div><div class="g-meta">ID ${esc(rCid)} · ${esc(String(rc.region||"IND").toUpperCase())} · ${Number(rc.done||0)}/${Number(rc.total||4)} bots · ${esc(rc.stage_text||"Generating guest accounts…")}</div></div>
+          <div class="g-right"><span class="guild-status launching"><i class="fa-solid fa-spinner fa-spin" style="width:auto;height:auto;background:none"></i>Generating</span></div>
+        </div>`;
+      });
+    }
     const cardsHtml = selected.map(g => {
       const first = g.rows[0] || {}, info = first.clan_info || {};
       const name = info.clan_name || first.clan_name || ("Guild " + g.cid);
@@ -2161,16 +2231,18 @@ function renderGuildDirectory(teams, accs, logs, statsData, timers, queue){
       const joinWarn = info.join_warning || g.rows.map(r => r.join_warning).find(Boolean) || null;
       const warnCls = joinWarn ? (" has-join-warn" + (joinWarn.severity === "warn" ? " warn" : "")) : "";
       let minRem = null;
-      for(const t of g.rows){
-        const timer = timers[String(t.group_id || t.clan_id || "")];
-        if(timer && timer.status === "running" && timer.duration_minutes > 0){
-          const rem = Math.max(0, Math.floor((timer.duration_minutes * 60 - (now - (timer.started_at || 0))) / 60));
-          if(minRem === null || rem < minRem) minRem = rem;
+      if(!g.isRemote){
+        for(const t of g.rows){
+          const timer = timers[String(t.group_id || t.clan_id || "")];
+          if(timer && timer.status === "running" && timer.duration_minutes > 0){
+            const rem = Math.max(0, Math.floor((timer.duration_minutes * 60 - (now - (timer.started_at || 0))) / 60));
+            if(minRem === null || rem < minRem) minRem = rem;
+          }
         }
       }
-      return `<div role="button" tabindex="0" class="guild-directory-card${warnCls}" onclick="selectGuild('${escAttr(g.cid)}')">
-        <div><div class="g-name">${esc(name)}</div><div class="g-meta">ID ${esc(g.cid)} · ${esc(region)} · ${g.rows.length} squad${g.rows.length===1?"":"s"} · ${bots} bots${minRem!==null?" · "+minRem+"m left":""}</div></div>
-        <div class="g-right">${joinWarn?`<span class="guild-status ${joinWarn.severity==="warn"?"waiting":"error"}" style="margin-right:6px"><i></i>Join Issue</span>`:""}<span class="guild-status ${g.running?"":"done"}"><i></i>${g.running?(active?active+" live matches":"Running"):"Completed"}</span>${g.running?`<div><button type="button" class="g-stop-btn" onclick="stopGuild('${escAttr(g.cid)}',event)"><i class="fa-solid fa-stop"></i> Stop</button></div>`:`<div class="g-meta">Inspect <i class="fa-solid fa-arrow-right"></i></div>`}</div>
+      return `<div role="button" tabindex="0" class="guild-directory-card${warnCls}" onclick="selectGuild('${escAttr(g.key)}')">
+        <div><div class="g-name">${esc(name)}${g.isRemote?`<span class="node-tag"><i class="fa-solid fa-server"></i>${esc(g.nodeName)}</span>`:""}</div><div class="g-meta">ID ${esc(g.cid)} · ${esc(region)} · ${g.rows.length} squad${g.rows.length===1?"":"s"} · ${bots} bots${minRem!==null?" · "+minRem+"m left":""}</div></div>
+        <div class="g-right">${joinWarn?`<span class="guild-status ${joinWarn.severity==="warn"?"waiting":"error"}" style="margin-right:6px"><i></i>Join Issue</span>`:""}<span class="guild-status ${g.running?"":"done"}"><i></i>${g.running?(active?active+" live matches":"Running"):"Completed"}</span>${g.running?`<div><button type="button" class="g-stop-btn" onclick="stopGuild('${escAttr(g.cid)}',event,'${escAttr(g.nodeId)}')"><i class="fa-solid fa-stop"></i> Stop</button></div>`:`<div class="g-meta">Inspect <i class="fa-solid fa-arrow-right"></i></div>`}</div>
         ${renderJoinWarningBanner(joinWarn)}
       </div>`;
     }).join("");
@@ -2178,18 +2250,29 @@ function renderGuildDirectory(teams, accs, logs, statsData, timers, queue){
   }
   if(list._lastHtml !== newHtml){ list._lastHtml = newHtml; list.innerHTML = newHtml; }
   const activeList = _guildMode === "completed" ? completed : running;
-  if(_selectedGuildId && _guildMode !== "queue" && activeList.some(g => g.cid === _selectedGuildId)) selectGuild(_selectedGuildId);
+  if(_selectedGuildId && _guildMode !== "queue" && activeList.some(g => g.key === _selectedGuildId || g.cid === _selectedGuildId)) selectGuild(_selectedGuildId);
 }
 
-function selectGuild(clanId){
-  const rows = (_guildSnapshot.teams || []).filter(t => String(t.clan_id || t.guild_id || t.group_id || "") === String(clanId));
+function selectGuild(clanKey){
+  const rawKey = String(clanKey || "");
+  let isRemote = false, remNodeId = "", cid = rawKey, rows = [];
+  if(rawKey.startsWith("remote:")){
+    const parts = rawKey.split(":");
+    remNodeId = parts[1] || "";
+    cid = parts.slice(2).join(":");
+    isRemote = true;
+    rows = (_remoteTeams || []).filter(t => String(t.node_id || "") === remNodeId && String(t.clan_id || t.guild_id || "") === cid);
+  } else {
+    rows = (_guildSnapshot.teams || []).filter(t => String(t.clan_id || t.guild_id || t.group_id || "") === rawKey);
+  }
   if(!rows.length) return;
-  _selectedGuildId = String(clanId);
-  const parts = renderClanBundleParts(String(clanId), rows, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats);
-  const first = rows[0] || {}, guildInfo = first.clan_info || {}, guildName = guildInfo.clan_name || first.clan_name || ("Guild " + clanId);
+  _selectedGuildId = rawKey;
+  const parts = renderClanBundleParts(String(cid), rows, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats);
+  const first = rows[0] || {}, guildInfo = first.clan_info || {}, guildName = guildInfo.clan_name || first.clan_name || ("Guild " + cid);
+  const nodeBadge = isRemote ? `<span class="node-tag"><i class="fa-solid fa-server"></i>${esc(first.node_name || "Node")}</span>` : "";
   const detail = document.getElementById("guild-detail-view"), list = document.getElementById("guild-directory");
   if(!detail || !list) return;
-  detail.innerHTML = `<div class="guild-detail-head"><h3><i class="fa-solid fa-shield-halved"></i> ${esc(guildName)}</h3><button type="button" class="guild-back" onclick="closeGuildDetail()"><i class="fa-solid fa-arrow-left"></i> Back to guilds</button></div>${parts.hero}${parts.map}${parts.chart}<div class="gc-cards-grid">${parts.cards}</div>`;
+  detail.innerHTML = `<div class="guild-detail-head"><h3><i class="fa-solid fa-shield-halved"></i> ${esc(guildName)}${nodeBadge}</h3><button type="button" class="guild-back" onclick="closeGuildDetail()"><i class="fa-solid fa-arrow-left"></i> Back to guilds</button></div>${parts.hero}${parts.map}${parts.chart}<div class="gc-cards-grid">${parts.cards}</div>`;
   list.hidden = true; list.style.display = "none"; detail.hidden = false; detail.style.display = "block";
 }
 function closeGuildDetail(){
@@ -2231,7 +2314,7 @@ async function loadBots(){
   if(_loadingBots) return;
   _loadingBots = true;
   try{
-    // Fire logs/success asynchronously so slow history files never block Running Guilds
+    // Fire logs/success & cluster remote guilds asynchronously so slow hosts never block Local Running Guilds
     fetch("/api/logs/success").then(r => r.ok ? r.json() : null).then(ld => {
       if(ld && ld.ok){
         _history = ld.history || ld.success || [];
@@ -2243,6 +2326,17 @@ async function loadBots(){
           api_launches: ld.api_launches ?? 0
         };
         if(_lastStatsData) renderOverview(_lastStatsData, currentClans, _guildSnapshot.queue);
+      }
+    }).catch(() => {});
+
+    fetch("/api/cluster/nodes").then(r => r.ok ? r.json() : null).then(cd => {
+      if(cd && cd.ok){
+        _remoteTeams = Array.isArray(cd.remote_teams) ? cd.remote_teams : [];
+        _remoteCreating = Array.isArray(cd.remote_creating) ? cd.remote_creating : [];
+        if(_lastStatsData){
+          renderGuildDirectory(_guildSnapshot.teams, _guildSnapshot.accs, _guildSnapshot.logs, _guildSnapshot.stats, _guildSnapshot.timers, _guildSnapshot.queue);
+          renderOverview(_lastStatsData, currentClans, _guildSnapshot.queue);
+        }
       }
     }).catch(() => {});
 
@@ -2343,7 +2437,8 @@ function renderGloryChartCard(cid, cInfo, groupGlorySum, groupGainedSum, matches
 }
 
 function renderClanBundleParts(cid, clanTeams, accs, logs, statsData){
-  const first = clanTeams[0] || {}, statsInfo = (statsData && statsData.clans && statsData.clans[cid]) || {}, teamInfo = first.clan_info || {};
+  const first = clanTeams[0] || {}, isRemote = Boolean(first._is_remote), remNodeId = String(first.node_id || ""), remNodeName = String(first.node_name || "");
+  const statsInfo = isRemote ? {} : ((statsData && statsData.clans && statsData.clans[cid]) || {}), teamInfo = first.clan_info || {};
   const cInfo = (teamInfo.sync_ok || (!statsInfo.sync_ok && teamInfo.clan_name)) ? Object.assign({}, statsInfo, teamInfo) : Object.assign({}, teamInfo, statsInfo);
   const clanName = cInfo.clan_name || first.clan_name || ("Guild " + cid), region = String(cInfo.region || first.region || "BD").toUpperCase();
   const lv = Number(cInfo.level || 1), slogan = cInfo.slogan || "", membersNum = Number(cInfo.member_count || 0), capacity = Number(cInfo.capacity || 55);
@@ -2373,9 +2468,9 @@ function renderClanBundleParts(cid, clanTeams, accs, logs, statsData){
       <div><div class="ch-title">${esc(clanName)}</div>${slogan?`<div class="ch-slogan">"${esc(slogan)}"</div>`:""}
       <div class="ch-subid"><span>ID <b>${esc(cid)}</b></span><span>·</span><span>${esc(region)}</span><span>·</span><span>${clanTeams.length} squad${clanTeams.length>1?"s":""}</span></div>
       <div class="ch-actions">
-        <button type="button" class="ch-sync-btn" onclick="refreshClanLive('${escAttr(cid)}','${escAttr(region)}',this)"><i class="fa-solid fa-arrows-rotate"></i> Sync Guild Info</button>
-        <button type="button" class="ch-sync-btn" onclick="resetClanBaseline('${escAttr(cid)}','${escAttr(region)}')"><i class="fa-solid fa-flag-checkered"></i> Reset Start</button>
-        <button type="button" class="g-stop-btn" style="margin-top:0" onclick="stopGuild('${escAttr(cid)}')"><i class="fa-solid fa-stop"></i> Stop Guild</button>
+        ${isRemote?"":`<button type="button" class="ch-sync-btn" onclick="refreshClanLive('${escAttr(cid)}','${escAttr(region)}',this)"><i class="fa-solid fa-arrows-rotate"></i> Sync Guild Info</button>
+        <button type="button" class="ch-sync-btn" onclick="resetClanBaseline('${escAttr(cid)}','${escAttr(region)}')"><i class="fa-solid fa-flag-checkered"></i> Reset Start</button>`}
+        <button type="button" class="g-stop-btn" style="margin-top:0" onclick="stopGuild('${escAttr(cid)}',event,'${escAttr(remNodeId)}')"><i class="fa-solid fa-stop"></i> Stop Guild${isRemote?` (${esc(remNodeName)})`:""}</button>
       </div></div>
     </div></div>
     ${renderJoinWarningBanner(joinWarn, "margin-top:14px")}
@@ -2434,17 +2529,18 @@ function renderGuildCard(team, accs, logs, statsData){
     <div class="gc-thin-bar"><i style="width:${goalPct}%"></i></div>
     ${botChipsHtml?`<div class="gc-bots-row">${botChipsHtml}</div>`:""}
     <div class="gc-bar-actions">
-      <button type="button" class="gc-pill-btn accent" onclick="restartGuild('${sqKey}')"><i class="fa-solid fa-rotate"></i>Restart</button>
+      ${team._is_remote?`<button type="button" class="gc-pill-btn emerald" style="grid-column:span 4" onclick="showSquadInfo('${sqKey}','${escAttr(clanId)}')"><i class="fa-solid fa-id-card"></i>Squad (${esc(team.node_name||"Node")})</button>
+      <button type="button" class="gc-pill-btn del-ic" onclick="stopGuild('${escAttr(clanId)}',event,'${escAttr(team.node_id||"")}')" title="Stop on Node"><i class="fa-solid fa-stop"></i></button>`:`<button type="button" class="gc-pill-btn accent" onclick="restartGuild('${sqKey}')"><i class="fa-solid fa-rotate"></i>Restart</button>
       <button type="button" class="gc-pill-btn" onclick="togglePauseGuild('${sqKey}')"><i class="fa-solid ${isPaused?"fa-play":"fa-pause"}"></i>${isPaused?"Resume":"Pause"}</button>
       <button type="button" class="gc-pill-btn" onclick="showGuildDetails('${sqKey}')"><i class="fa-solid fa-sliders"></i>Details</button>
       <button type="button" class="gc-pill-btn emerald" onclick="showSquadInfo('${sqKey}','${escAttr(clanId)}')"><i class="fa-solid fa-id-card"></i>Squad</button>
-      <button type="button" class="gc-pill-btn del-ic" onclick="deleteGuild('${sqKey}')" title="Delete Squad"><i class="fa-solid fa-trash"></i></button>
+      <button type="button" class="gc-pill-btn del-ic" onclick="deleteGuild('${sqKey}')" title="Delete Squad"><i class="fa-solid fa-trash"></i></button>`}
     </div>
   </div>`;
 }
 
 function fmtUptime(s){ s=Math.max(0,Math.floor(s)); if(s<60)return s+"s"; if(s<3600)return Math.floor(s/60)+"m"; const h=Math.floor(s/3600),m=Math.floor((s%3600)/60); return h<24?`${h}h ${m}m`:`${Math.floor(h/24)}d ${h%24}h`; }
-function _findSquad(id){ return currentClans.find(t=>String(t.group_id||t.clan_id)===String(id)) || currentClans.find(t=>String(t.clan_id)===String(id)); }
+function _findSquad(id){ return currentClans.find(t=>String(t.group_id||t.clan_id)===String(id)) || currentClans.find(t=>String(t.clan_id)===String(id)) || _remoteTeams.find(t=>String(t.group_id||t.clan_id)===String(id)) || _remoteTeams.find(t=>String(t.clan_id)===String(id)); }
 
 async function refreshClanLive(clanId, region, btn){
   if(btn) btn.disabled = true;

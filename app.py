@@ -82,6 +82,7 @@ from cluster_router import cluster_router
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_HOST = "0.0.0.0"
 WEB_PORT = int(os.environ.get("PORT", 25573))
+_INSTANCE_ID = uuid.uuid4().hex[:12]
 
 ACCOUNTS_FILE = os.path.join(CURRENT_DIR, "accounts.json")
 TOKEN_CACHE_FILE = os.path.join(CURRENT_DIR, "token_cache.json")
@@ -3676,6 +3677,7 @@ async def api_stats(request):
         "real_weekly_gained": real_weekly_gained,
         "real_bots_glory": real_bots_glory,
         "uptime": uptime,
+        "instance_id": _INSTANCE_ID,
         "exp_per_hour": int(bot_state.total_exp_gained / uptime_h),
         "matches_per_hour": int(bot_state.matches_started / uptime_h),
         "creating": bot_state.creating,
@@ -4106,7 +4108,7 @@ def _schedule_clan_sync_bg(clans) -> None:
             _clan_sync_inflight.discard(cid)
 
 
-async def api_teams(request):
+def _build_enriched_teams_data() -> Tuple[List[dict], set]:
     teams = load_all_team_files()
     hist = _load_clan_history()
     now = time.time()
@@ -4269,9 +4271,15 @@ async def api_teams(request):
             row["clan_info"]["join_warning"] = guild_warn_map.get(rcid)
 
     _schedule_clan_sync_bg(sync_clans)
+    return enriched, sync_clans
+
+
+async def api_teams(request):
+    enriched, _ = _build_enriched_teams_data()
     return aiohttp.web.json_response({
         "ok": True,
         "teams": enriched,
+        "instance_id": _INSTANCE_ID,
         "creating": bot_state.creating,
         "create_meta": bot_state.create_meta,
         "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES,
@@ -5466,8 +5474,10 @@ async def api_v1_info(request):
         stats = {}
 
     run_ids = sorted(get_running_guild_ids())
+    enriched_teams, _ = _build_enriched_teams_data()
     return aiohttp.web.json_response({
         "ok": True,
+        "instance_id": _INSTANCE_ID,
         "api_key": {
             "name": key_meta["name"],
             "launch_limit": key_meta["launch_limit"],
@@ -5479,7 +5489,7 @@ async def api_v1_info(request):
         "max_concurrent_guilds": bot_state.max_concurrent_guilds,
         "queued": len(bot_state.guild_queue),
         "stats": stats,
-        "teams": load_all_team_files(),
+        "teams": enriched_teams,
     })
 
 
@@ -5539,7 +5549,7 @@ async def api_v1_cluster_status(request):
     if auth_err:
         return auth_err
     force = request.rel_url.query.get("refresh") in ("1", "true", "yes")
-    return aiohttp.web.json_response(await cluster_router.get_cluster_status(force=force))
+    return aiohttp.web.json_response(await cluster_router.get_cluster_status(force=force, local_instance_id=_INSTANCE_ID))
 
 
 async def api_v1_cluster_stop(request):
@@ -5551,14 +5561,15 @@ async def api_v1_cluster_stop(request):
     if auth_err:
         return auth_err
     gid = str((body or {}).get("guild_id") or (body or {}).get("clan_id") or "").strip()
+    tnid = str((body or {}).get("node_id") or "").strip() or None
     if not gid:
         return aiohttp.web.json_response({"ok": False, "error": "guild_id is required"}, status=400)
-    return aiohttp.web.json_response(await cluster_router.cluster_stop(gid))
+    return aiohttp.web.json_response(await cluster_router.cluster_stop(gid, target_node_id=tnid))
 
 
 async def api_cluster_nodes_list(request):
     force = request.rel_url.query.get("refresh") in ("1", "true", "yes")
-    return aiohttp.web.json_response(await cluster_router.get_cluster_status(force=force))
+    return aiohttp.web.json_response(await cluster_router.get_cluster_status(force=force, local_instance_id=_INSTANCE_ID))
 
 
 async def api_cluster_nodes_add(request):
@@ -5627,9 +5638,10 @@ async def api_cluster_web_stop(request):
     except Exception:
         return aiohttp.web.json_response({"ok": False, "error": "JSON body required"}, status=400)
     gid = str(body.get("guild_id") or body.get("clan_id") or "").strip()
+    tnid = str(body.get("node_id") or "").strip() or None
     if not gid:
         return aiohttp.web.json_response({"ok": False, "error": "guild_id is required"}, status=400)
-    return aiohttp.web.json_response(await cluster_router.cluster_stop(gid))
+    return aiohttp.web.json_response(await cluster_router.cluster_stop(gid, target_node_id=tnid))
 
 
 async def api_cluster_queue_remove(request):
